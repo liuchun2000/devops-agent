@@ -1,0 +1,92 @@
+{
+  "action": "check",
+  "target": "106.101.10.10",
+  "environment_type": "physical",
+  "results": [
+    {
+      "target": "106.101.10.10",
+      "environment_type": "physical",
+      "check_id": "resource.cpu_usage",
+      "status": "pass",
+      "severity": "info",
+      "summary": "CPU 使用率检查",
+      "details": {
+        "threshold": 85.0,
+        "actual": 3.6
+      },
+      "suggested_fix": null,
+      "can_auto_fix": false
+    },
+    {
+      "target": "106.101.10.10",
+      "environment_type": "physical",
+      "check_id": "resource.memory_usage",
+      "status": "pass",
+      "severity": "info",
+      "summary": "内存使用率检查",
+      "details": {
+        "threshold": 90.0,
+        "actual": 80.35
+      },
+      "suggested_fix": null,
+      "can_auto_fix": false
+    },
+    {
+      "target": "106.101.10.10",
+      "environment_type": "physical",
+      "check_id": "resource.disk_usage",
+      "status": "pass",
+      "severity": "info",
+      "summary": "磁盘使用率检查",
+      "details": {
+        "threshold": 85.0,
+        "actual": 8.0
+      },
+      "suggested_fix": null,
+      "can_auto_fix": false
+    },
+    {
+      "target": "106.101.10.10",
+      "environment_type": "physical",
+      "check_id": "network.default_interface",
+      "status": "pass",
+      "severity": "info",
+      "summary": "默认网络接口检查",
+      "details": {
+        "interface": "vmbr0"
+      },
+      "suggested_fix": null,
+      "can_auto_fix": false
+    },
+    {
+      "target": "106.101.10.10",
+      "environment_type": "physical",
+      "check_id": "kernel.tcp_syncookies",
+      "status": "pass",
+      "severity": "info",
+      "summary": "检查 TCP SYN cookies 是否启用",
+      "details": {
+        "setting_key": "net.ipv4.tcp_syncookies",
+        "expected": "1",
+        "actual": "1"
+      },
+      "suggested_fix": null,
+      "can_auto_fix": false
+    },
+    {
+      "target": "106.101.10.10",
+      "environment_type": "physical",
+      "check_id": "network.ip_forward",
+      "status": "pass",
+      "severity": "info",
+      "summary": "检查 IPv4 转发是否关闭",
+      "details": {
+        "setting_key": "net.ipv4.ip_forward",
+        "expected": "0",
+        "actual": "0"
+      },
+      "suggested_fix": null,
+      "can_auto_fix": false
+    }
+  ]
+}

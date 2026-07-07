@@ -1,0 +1,98 @@
+{
+  "action": "check",
+  "target": "106.101.10.10",
+  "environment_type": "physical",
+  "results": [
+    {
+      "target": "106.101.10.10",
+      "environment_type": "physical",
+      "check_id": "resource.cpu_usage",
+      "status": "pass",
+      "severity": "info",
+      "summary": "CPU 使用率检查，作用：识别 CPU 是否持续高负载，避免影响业务响应",
+      "details": {
+        "threshold": 85.0,
+        "actual": 3.7
+      },
+      "suggested_fix": "unknown",
+      "suggested_fix_details": null,
+      "can_auto_fix": false
+    },
+    {
+      "target": "106.101.10.10",
+      "environment_type": "physical",
+      "check_id": "resource.memory_usage",
+      "status": "pass",
+      "severity": "info",
+      "summary": "内存使用率检查，作用：识别内存是否逼近上限，避免触发回收或 OOM",
+      "details": {
+        "threshold": 90.0,
+        "actual": 80.4
+      },
+      "suggested_fix": "unknown",
+      "suggested_fix_details": null,
+      "can_auto_fix": false
+    },
+    {
+      "target": "106.101.10.10",
+      "environment_type": "physical",
+      "check_id": "resource.disk_usage",
+      "status": "pass",
+      "severity": "info",
+      "summary": "磁盘使用率检查，作用：识别磁盘空间是否紧张，避免写入失败或系统异常",
+      "details": {
+        "threshold": 85.0,
+        "actual": 8.0
+      },
+      "suggested_fix": "unknown",
+      "suggested_fix_details": null,
+      "can_auto_fix": false
+    },
+    {
+      "target": "106.101.10.10",
+      "environment_type": "physical",
+      "check_id": "network.default_interface",
+      "status": "pass",
+      "severity": "info",
+      "summary": "默认网络接口检查，作用：确认主机具备默认出站网络路径",
+      "details": {
+        "interface": "vmbr0"
+      },
+      "suggested_fix": "unknown",
+      "suggested_fix_details": null,
+      "can_auto_fix": false
+    },
+    {
+      "target": "106.101.10.10",
+      "environment_type": "physical",
+      "check_id": "kernel.tcp_syncookies",
+      "status": "pass",
+      "severity": "info",
+      "summary": "检查 TCP SYN cookies 是否启用，作用：增强抗 SYN flood 能力，通常为安全推荐值",
+      "details": {
+        "setting_key": "net.ipv4.tcp_syncookies",
+        "expected": "1",
+        "actual": "1"
+      },
+      "suggested_fix": "false",
+      "suggested_fix_details": null,
+      "can_auto_fix": false
+    },
+    {
+      "target": "106.101.10.10",
+      "environment_type": "physical",
+      "check_id": "network.ip_forward",
+      "status": "pass",
+      "severity": "info",
+      "summary": "检查 IPv4 转发是否关闭，作用：关闭后可能影响依赖路由转发的节点行为",
+      "details": {
+        "setting_key": "net.ipv4.ip_forward",
+        "expected": "0",
+        "actual": "0"
+      },
+      "suggested_fix": "false",
+      "suggested_fix_details": null,
+      "can_auto_fix": false
+    }
+  ]
+}

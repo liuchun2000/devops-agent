@@ -1,0 +1,89 @@
+#!/usr/bin/expect -f
+
+set timeout $env(EXPECT_TIMEOUT)
+log_user 0
+
+proc relay_session {password} {
+    expect {
+        -re "(?i)yes/no" {
+            send "yes\r"
+            exp_continue
+        }
+        -re "(?i)(?:.*'s )?password:" {
+            send "$password\r"
+            exp_continue
+        }
+        -re "(?i)sudo password" {
+            send "$password\r"
+            exp_continue
+        }
+        -re "(?i)permission denied" {
+            send_error "Permission denied\n"
+            exit 13
+        }
+        -re "(?i)connection refused" {
+            send_error "Connection refused\n"
+            exit 111
+        }
+        -re "(?i)no route to host" {
+            send_error "No route to host\n"
+            exit 113
+        }
+        -re "(?i)connection timed out" {
+            send_error "Connection timed out\n"
+            exit 124
+        }
+        -re {.+} {
+            send_user $expect_out(0,string)
+            exp_continue
+        }
+        timeout {
+            send_error "SSH expect timeout\n"
+            exit 124
+        }
+        eof
+    }
+}
+
+set target_host $env(TARGET_HOST)
+set target_port $env(TARGET_PORT)
+set target_user $env(TARGET_USER)
+set target_password $env(TARGET_PASSWORD)
+set remote_command $env(REMOTE_COMMAND)
+set use_jump $env(USE_JUMP)
+
+if {$use_jump == "1"} {
+    set jump_host $env(JUMP_HOST)
+    set jump_port $env(JUMP_PORT)
+    set jump_user $env(JUMP_USER)
+    set jump_password $env(JUMP_PASSWORD)
+
+    spawn ssh -tt -o StrictHostKeyChecking=no -p $jump_port $jump_user@$jump_host
+    expect {
+        -re "(?i)yes/no" {
+            send "yes\r"
+            exp_continue
+        }
+        -re "(?i)password:" {
+            send "$jump_password\r"
+        }
+    }
+
+    expect {
+        -re {[$#] $} {}
+        timeout {
+            send_error "Jump host login timeout\n"
+            exit 124
+        }
+    }
+
+    send "ssh -tt -o StrictHostKeyChecking=no -p $target_port $target_user@$target_host $remote_command\r"
+    relay_session $target_password
+} else {
+    spawn ssh -tt -o StrictHostKeyChecking=no -p $target_port $target_user@$target_host $remote_command
+    relay_session $target_password
+}
+
+catch wait result
+set exit_code [lindex $result 3]
+exit $exit_code

@@ -1,0 +1,276 @@
+# DevOps Agent V1
+
+这是一个面向 physical/vm/k8s 场景的巡检、监测和自动修复 agent 项目。当前仓库已经落地的是 **V1 工程骨架**，首版重点是 **physical/vm 巡检链路**，执行方式支持：
+
+- 本机本地执行
+- 通过 SSH 远程执行
+- 通过跳板机 SSH 远程执行
+
+当前 **不包含 Ansible 编排**，也 **不包含 k8s 具体检查实现**。
+
+## 当前能力
+
+V1 已支持以下主链路：
+
+1. 采集目标主机基础信息
+2. 识别操作系统和虚拟化类型
+3. 执行最小规则集检查
+4. 输出结构化检查结果
+5. 基于检查结果生成修复计划
+6. 显式确认后执行修复动作
+7. 记录操作日志并沉淀经验
+
+当前规则集主要覆盖：
+
+- CPU 使用率检查
+- 内存使用率检查
+- 磁盘使用率检查
+- 默认网络接口检查
+- `net.ipv4.tcp_syncookies` 检查
+- `net.ipv4.ip_forward` 检查
+
+当前采集结果还会附带：
+
+- `target_role`：目标角色，支持 `physical`、`vm`、`k8s-node`，默认 `physical`
+- `config_values`：当前值对应的配置来源线索
+- `vm_insights`：VM 场景下的 CPU 类型与 NUMA 相关事实
+
+## 环境要求
+
+- Python 3.11
+- Bash
+- Linux 目标主机
+- 远程执行时，使用 SSH 密码认证
+
+## 重要说明
+
+当前 `check` 命令的目标系统默认是 **Linux**。
+
+如果在 macOS 开发机上直接执行本地巡检，例如当前这台机器，会得到类似错误：
+
+```text
+暂不支持的操作系统: Darwin
+```
+
+这属于当前 V1 的预期行为，不是异常实现错误。
+
+## 目录说明
+
+主要目录如下：
+
+- `src/`：源码目录
+- `src/core/`：领域模型、异常、主服务编排
+- `src/executors/`：本地/SSH 执行器
+- `src/detectors/`：系统识别与环境采集
+- `src/checks/`：巡检规则
+- `src/remediations/`：修复动作定义
+- `src/storage/`：日志、经验、连接、模型配置读写
+- `src/shell/`：可复用 shell 脚本
+- `metrics/`：按 OS 和角色维护的采集指标清单
+- `docs/`：文档目录
+- `plan/`：阶段计划
+- `models/`：模型配置
+- `experience/`：经验沉淀
+- `oplog/`：操作日志
+- `third-depend/`：外部连接配置
+
+## 测试
+
+当前仓库可以直接运行单元测试：
+
+```bash
+python3 -m unittest discover -s src -t .
+```
+
+这是当前实现时实际验证通过的命令。
+
+## 使用方式
+
+### 1. 执行本地巡检
+
+```bash
+python3 -m src.main check --mode local --output /tmp/devops-agent-check.json
+```
+
+说明：
+
+- 该命令适用于 Linux 本机
+- 输出文件为检查结果 JSON
+- 在非 Linux 本机上会直接报“不支持当前操作系统”
+
+### 2. 执行 SSH 远程巡检
+
+```bash
+python3 -m src.main check \
+  --mode ssh \
+  --target 10.0.0.2 \
+  --user root \
+  --port 22 \
+  --password 'rootpass' \
+  --target-role physical \
+  --output /tmp/devops-agent-check.json
+```
+
+说明：
+
+- 连接时默认接受主机指纹提示
+- 当前实现优先保证先完成连接，再执行目标命令
+- 如果远端命令包含 `sudo`，会自动按密码方式完成提权
+- 系统信息采集在 SSH 模式下使用内联命令，不会向远端写入临时脚本文件
+- 单个采集项失败不会中断整个采集流程，对应字段会回落为默认值，并在结果中的 `collection_errors` 里记录原因
+- 采集不仅包含当前生效值，也会补充相关配置文件中的来源信息
+
+### 3. 使用连接文件执行 SSH 巡检
+
+先在 `third-depend/` 下准备连接配置，例如 `third-depend/ssh-target.json`：
+
+```json
+{
+  "mode": "ssh",
+  "host": "10.0.0.2",
+  "user": "root",
+  "port": 22,
+  "password": "rootpass",
+  "jump_host": {
+    "host": "10.0.0.1",
+    "user": "jump",
+    "port": 2222,
+    "password": "jumppass"
+  }
+}
+```
+
+然后执行：
+
+```bash
+python3 -m src.main check \
+  --mode ssh \
+  --connection-file ssh-target.json \
+  --target-role physical \
+  --output /tmp/devops-agent-check.json
+```
+
+### 4. 显式指定 physical/vm/k8s node 角色
+
+物理机巡检示例：
+
+```bash
+python3 -m src.main check \
+  --mode ssh \
+  --target 10.0.0.2 \
+  --user root \
+  --port 22 \
+  --password 'rootpass' \
+  --target-role physical \
+  --output /tmp/devops-agent-physical-check.json
+```
+
+虚拟机巡检示例：
+
+```bash
+python3 -m src.main check \
+  --mode ssh \
+  --target 10.0.0.3 \
+  --user root \
+  --port 22 \
+  --password 'rootpass' \
+  --target-role vm \
+  --output /tmp/devops-agent-vm-check.json
+```
+
+说明：
+
+- `physical` 表示物理机宿主机
+- `vm` 表示虚拟机来宾机
+- 两者采集指标不完全一致，`vm` 会补充 `vm_insights` 中的 CPU 类型和 NUMA 事实
+
+只有显式传入 `--target-role k8s-node` 时，才会额外采集 Kubernetes Node 相关参数：
+
+```bash
+python3 -m src.main check \
+  --mode ssh \
+  --target 10.0.0.2 \
+  --user root \
+  --port 22 \
+  --password 'rootpass' \
+  --target-role k8s-node \
+  --output /tmp/devops-agent-k8s-node-check.json
+```
+
+当前最小清单见：
+
+- [Linux 宿主机清单](/Users/chunliu/work/github/devops-agent/metrics/linux-host-metrics.md)
+- [Linux K8s Node 清单](/Users/chunliu/work/github/devops-agent/metrics/linux-k8s-node-metrics.md)
+- [Linux VM 附加清单](/Users/chunliu/work/github/devops-agent/metrics/linux-vm-metrics.md)
+
+## 生成修复计划
+
+在 `check` 成功生成结果文件后，执行：
+
+```bash
+python3 -m src.main plan-fix \
+  --input /tmp/devops-agent-check.json \
+  --output /tmp/devops-agent-fix-plan.json
+```
+
+输出文件中会包含 `fix_plan` 列表。
+
+## 执行修复计划
+
+执行修复前必须显式确认：
+
+```bash
+python3 -m src.main apply-fix \
+  --mode local \
+  --input /tmp/devops-agent-fix-plan.json \
+  --output /tmp/devops-agent-fix-result.json \
+  --confirm
+```
+
+如果是 SSH 目标，可以改为：
+
+```bash
+python3 -m src.main apply-fix \
+  --mode ssh \
+  --target 10.0.0.2 \
+  --user root \
+  --password 'rootpass' \
+  --input /tmp/devops-agent-fix-plan.json \
+  --output /tmp/devops-agent-fix-result.json \
+  --confirm
+```
+
+说明：
+
+- 未携带 `--confirm` 时，命令会拒绝执行
+- 当前自动修复只覆盖少量低风险 sysctl 项
+- 修复失败时会立即停止
+- SSH 场景下，`sudo` 会通过密码自动提权
+
+## 输出与记录
+
+- 巡检结果：由 `--output` 指定 JSON 文件
+- 修复计划：由 `--output` 指定 JSON 文件
+- 修复结果：由 `--output` 指定 JSON 文件
+- 操作日志：写入 `oplog/modify-*.log`
+- 经验沉淀：写入 `experience/*.exp`
+
+## 相关文档
+
+- [架构说明](/Users/chunliu/work/github/devops-agent/docs/architecture.md)
+- [执行流程](/Users/chunliu/work/github/devops-agent/docs/execution-flow.md)
+- [规则编写规范](/Users/chunliu/work/github/devops-agent/docs/rule-guidelines.md)
+- [修复确认流程](/Users/chunliu/work/github/devops-agent/docs/fix-confirmation.md)
+
+## 当前边界
+
+当前 V1 仍然是第一阶段实现，边界如下：
+
+- 只支持 Linux 目标系统
+- 只实现 physical/vm 最小规则集
+- 只支持本地执行和 SSH/跳板 SSH 执行
+- 不支持 Ansible 编排
+- 不支持 k8s 具体巡检逻辑
+- 不支持复杂的无人值守批量修复
+
+后续可以继续沿着已有骨架扩展到更多规则、更多修复项，以及 k8s 检查能力。

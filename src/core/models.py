@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+
+class ExecutionMode(str, Enum):
+    LOCAL = "local"
+    SSH = "ssh"
+
+
+class TargetRole(str, Enum):
+    PHYSICAL = "physical"
+    VM = "vm"
+    K8S_NODE = "k8s-node"
+
+
+class Severity(str, Enum):
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+
+
+class CheckStatus(str, Enum):
+    PASS = "pass"
+    WARN = "warn"
+    FAIL = "fail"
+    ERROR = "error"
+
+
+class SuggestedFixStatus(str, Enum):
+    FALSE = "false"
+    TRUE = "true"
+    UNKNOWN = "unknown"
+
+
+@dataclass(slots=True)
+class SSHHopConfig:
+    host: str
+    user: str
+    port: int = 22
+    password: str | None = None
+
+
+@dataclass(slots=True)
+class TargetConfig:
+    mode: ExecutionMode
+    host: str = "localhost"
+    user: str | None = None
+    port: int = 22
+    password: str | None = None
+    role: TargetRole = TargetRole.PHYSICAL
+    jump_host: SSHHopConfig | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class ExecutionContext:
+    target: TargetConfig
+    workspace: Path
+    started_at: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+
+
+@dataclass(slots=True)
+class CommandResult:
+    command: str
+    return_code: int
+    stdout: str
+    stderr: str
+    duration_ms: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
+class SystemInfo:
+    hostname: str
+    os_type: str
+    os_version: str
+    kernel_version: str
+    virtualization_type: str
+    target_role: str
+    cpu_usage_percent: float
+    memory_usage_percent: float
+    disk_usage_percent: float
+    network_default_interface: str
+    network_rx_bytes: int
+    network_tx_bytes: int
+    sysctl: dict[str, str]
+    config_values: dict[str, Any] = field(default_factory=dict)
+    vm_insights: dict[str, Any] = field(default_factory=dict)
+    collection_errors: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
+class SuggestedFix:
+    fix_id: str
+    description: str
+    command_preview: str
+    effect: str
+    impact: str
+    can_auto_fix: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
+class CheckResult:
+    target: str
+    environment_type: str
+    check_id: str
+    status: CheckStatus
+    severity: Severity
+    summary: str
+    details: dict[str, Any]
+    suggested_fix: SuggestedFixStatus = SuggestedFixStatus.UNKNOWN
+    suggested_fix_details: SuggestedFix | None = None
+    can_auto_fix: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = asdict(self)
+        payload["status"] = self.status.value
+        payload["severity"] = self.severity.value
+        payload["suggested_fix"] = self.suggested_fix.value
+        return payload
+
+
+@dataclass(slots=True)
+class FixPlanItem:
+    fix_id: str
+    check_id: str
+    target: str
+    command: str
+    effect: str
+    impact: str
+    failure_handling: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
+class FixExecutionResult:
+    fix_id: str
+    success: bool
+    command_result: dict[str, Any]
+    message: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)

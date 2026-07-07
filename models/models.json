@@ -1,0 +1,8 @@
+{
+  "default": {
+    "url": "https://example.invalid/v1",
+    "modelname": "placeholder-model",
+    "api_kind": "chat",
+    "apikey": "replace-me"
+  }
+}
