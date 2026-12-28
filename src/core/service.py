@@ -38,6 +38,7 @@ from src.detectors.system import SystemDetector, classify_environment
 from src.executors.factory import build_executor
 from src.remediations.command_policy import CommandPolicy
 from src.remediations.fixes import build_fix_plan_item
+from src.remediations.tool_install import build_tool_install_command
 from src.storage.connection_store import ConnectionStore
 from src.storage.experience_store import ExperienceStore
 from src.storage.log_store import OperationLogStore
@@ -222,59 +223,129 @@ class AgentService:
                 plan_items.append(plan_item)
         return plan_items
 
-    def apply_fix(
-        self, context: ExecutionContext, fix_plan_items: list[FixPlanItem], confirm: bool
-    ) -> list[FixExecutionResult]:
-        if not confirm:
-            raise FixPlanError("apply-fix 需要显式确认 --confirm")
-        # 执行前先校验整份计划，避免黑名单项在部分修复已落地后才被发现。
+    def validate_fix_plan(self, fix_plan_items: list[FixPlanItem]) -> None:
+        """执行前校验整份计划，避免禁止项在部分修复已落地后才被发现。"""
         for item in fix_plan_items:
             decision = self.command_policy.check(item.command)
             if not decision.allowed:
                 raise FixPlanError(
                     f"修复命令被策略禁止: {item.fix_id}（{decision.rule_id}: {decision.reason}）"
                 )
+
+    def apply_fix(
+        self, context: ExecutionContext, fix_plan_items: list[FixPlanItem], confirm: bool
+    ) -> list[FixExecutionResult]:
+        if not confirm:
+            raise FixPlanError("apply-fix 需要显式确认 --confirm")
+        self.validate_fix_plan(fix_plan_items)
         executor = build_executor(context)
         executed: list[FixExecutionResult] = []
         for item in fix_plan_items:
-            command = item.command
-            if context.target.mode.value == "ssh" and command.strip().startswith("sudo "):
-                command = _wrap_sudo_command(command)
-            result = executor.run(command, timeout=30)
-            success = result.return_code == 0
-            message = "修复执行成功" if success else "修复执行失败"
-            executed.append(
-                FixExecutionResult(
-                    fix_id=item.fix_id,
-                    success=success,
-                    command_result=result.to_dict(),
-                    message=message,
-                )
-            )
-            self.log_store.write(
-                "fix",
-                {
-                    "action": "apply-fix",
-                    "target": context.target.host,
-                    "fix_id": item.fix_id,
-                    "risk_level": item.risk_level.value,
-                    "backup_files": item.backup_files,
-                    "rollback_command": item.rollback_command,
-                    "success": success,
-                    "command_result": result.to_dict(),
-                },
-            )
-            if success:
-                self.experience_store.append(
-                    context.target.role.value,
-                    item.fix_id,
-                    item.effect,
-                    item.command,
-                    item.check_id,
-                )
-            else:
+            result = self._execute_fix_item(context, executor, item)
+            executed.append(result)
+            if not result.success:
                 raise FixPlanError(f"修复失败: {item.fix_id}")
         return executed
+
+    def apply_fix_node(
+        self, context: ExecutionContext, fix_plan_items: list[FixPlanItem]
+    ) -> list[FixExecutionResult]:
+        """批量模式执行单节点修复项：逐项返回结果，失败项返回后立即停止且不抛异常。"""
+        if not fix_plan_items:
+            return []
+        self.validate_fix_plan(fix_plan_items)
+        executor = build_executor(context)
+        executed: list[FixExecutionResult] = []
+        for item in fix_plan_items:
+            result = self._execute_fix_item(context, executor, item)
+            executed.append(result)
+            if not result.success:
+                break
+        return executed
+
+    def install_tool(
+        self,
+        context: ExecutionContext,
+        tool: str,
+        package_manager: str | None,
+        executor: Any | None = None,
+    ) -> FixExecutionResult | None:
+        """执行已确认工具包的受控安装；工具或包管理器不在白名单内时返回 None。"""
+        command = build_tool_install_command(tool, package_manager)
+        if not command:
+            return None
+        decision = self.command_policy.check(command)
+        if not decision.allowed:
+            raise FixPlanError(
+                f"安装命令被策略禁止: {tool}（{decision.rule_id}: {decision.reason}）"
+            )
+        if executor is None:
+            executor = build_executor(context)
+        run_command = command
+        if context.target.mode.value == "ssh" and run_command.strip().startswith("sudo "):
+            run_command = _wrap_sudo_command(run_command)
+        # 软件包安装可能耗时较长，单独放宽超时时间。
+        result = executor.run(run_command, timeout=300)
+        success = result.return_code == 0
+        execution = FixExecutionResult(
+            fix_id=f"install-{tool}",
+            success=success,
+            command_result=result.to_dict(),
+            message="工具安装成功" if success else "工具安装失败",
+        )
+        self.log_store.write(
+            f"install-tool-{tool}",
+            {
+                "action": "install-tool",
+                "target": context.target.host,
+                "tool": tool,
+                "package_manager": package_manager,
+                "success": success,
+                "command_result": result.to_dict(),
+            },
+        )
+        return execution
+
+    def _execute_fix_item(
+        self,
+        context: ExecutionContext,
+        executor: Any,
+        item: FixPlanItem,
+    ) -> FixExecutionResult:
+        command = item.command
+        if context.target.mode.value == "ssh" and command.strip().startswith("sudo "):
+            command = _wrap_sudo_command(command)
+        result = executor.run(command, timeout=30)
+        success = result.return_code == 0
+        message = "修复执行成功" if success else "修复执行失败"
+        execution = FixExecutionResult(
+            fix_id=item.fix_id,
+            success=success,
+            command_result=result.to_dict(),
+            message=message,
+        )
+        self.log_store.write(
+            "fix",
+            {
+                "action": "apply-fix",
+                "target": context.target.host,
+                "fix_id": item.fix_id,
+                "risk_level": item.risk_level.value,
+                "backup_files": item.backup_files,
+                "rollback_command": item.rollback_command,
+                "success": success,
+                "command_result": result.to_dict(),
+            },
+        )
+        if success:
+            self.experience_store.append(
+                context.target.role.value,
+                item.fix_id,
+                item.effect,
+                item.command,
+                item.check_id,
+            )
+        return execution
 def parse_cluster_check_results(payload: dict[str, Any]) -> list[CheckResult]:
     """聚合集群级结果与各节点单机结果，保留节点 IP 作为 target。"""
     results = parse_check_results(payload)

@@ -288,5 +288,118 @@ class MainFlowTestCase(unittest.TestCase):
         self.assertEqual(plan[0]["fix_id"], "fix-enable-tcp-syncookies")
 
 
+    def test_apply_fix_cluster_parser_defaults(self) -> None:
+        args = build_parser().parse_args(
+            [
+                "apply-fix-cluster",
+                "--config",
+                "k8s-cluster.example.json",
+                "--input",
+                "plan.json",
+                "--output",
+                "/tmp/devops-agent-batch.json",
+            ]
+        )
+        self.assertEqual(args.command, "apply-fix-cluster")
+        self.assertFalse(args.confirm)
+        self.assertFalse(args.unattended)
+        self.assertFalse(args.canary)
+        self.assertEqual(args.batch_size, 0)
+        self.assertEqual(args.max_failure, 1)
+        self.assertFalse(args.install_confirmed_tools)
+
+    def test_apply_fix_cluster_tool_install_requires_check_result(self) -> None:
+        from src.core.exceptions import ConfigurationError
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_path = Path(temp_dir) / "out.json"
+            with patch.object(
+                sys,
+                "argv",
+                [
+                    "main.py",
+                    "apply-fix-cluster",
+                    "--config",
+                    "k8s-cluster.example.json",
+                    "--input",
+                    "plan.json",
+                    "--output",
+                    str(output_path),
+                    "--confirm",
+                    "--install-confirmed-tools",
+                ],
+            ), self.assertRaises(ConfigurationError):
+                main()
+
+    def test_apply_fix_cluster_dispatches_batch_runner(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config_path = root / "cluster.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "cluster_name": "prod-main",
+                        "node_ssh_template": {"user": "root"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            plan_path = root / "plan.json"
+            plan_path.write_text(
+                json.dumps(
+                    {
+                        "fix_plan": [
+                            {
+                                "fix_id": "fix-enable-tcp-syncookies",
+                                "check_id": "kernel.tcp_syncookies",
+                                "target": "10.0.0.2",
+                                "command": "true",
+                                "effect": "启用 SYN cookies",
+                                "impact": "低风险",
+                                "failure_handling": "停止",
+                                "risk_level": "low",
+                                "backup_files": [],
+                                "rollback_command": "",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            output_path = root / "out.json"
+            summary = {"scope": "k8s-cluster", "summary": {"executed_nodes": 1}}
+            with patch("src.main.run_batch_fix", return_value=summary) as batch_fix:
+                with patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "main.py",
+                        "apply-fix-cluster",
+                        "--config",
+                        str(config_path),
+                        "--input",
+                        str(plan_path),
+                        "--output",
+                        str(output_path),
+                        "--confirm",
+                        "--unattended",
+                        "--canary",
+                        "--batch-size",
+                        "2",
+                        "--max-failure",
+                        "3",
+                    ],
+                ), patch("builtins.print"):
+                    main()
+            self.assertEqual(json.loads(output_path.read_text()), summary)
+            kwargs = batch_fix.call_args.kwargs
+            self.assertTrue(kwargs["confirm"])
+            self.assertTrue(kwargs["unattended"])
+            self.assertTrue(kwargs["canary"])
+            self.assertEqual(kwargs["batch_size"], 2)
+            self.assertEqual(kwargs["max_failure"], 3)
+            self.assertFalse(kwargs["install_confirmed_tools"])
+
+
 if __name__ == "__main__":
     unittest.main()

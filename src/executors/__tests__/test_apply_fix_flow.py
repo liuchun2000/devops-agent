@@ -98,6 +98,85 @@ class ApplyFixFlowTestCase(unittest.TestCase):
             self.assertEqual(log["backup_files"], ["/etc/sysctl.conf"])
             self.assertEqual(log["rollback_command"], "sudo sh -c 'true'")
 
+    def test_apply_fix_failure_still_raises_after_refactor(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workspace = Path(temp_dir)
+            (workspace / "oplog").mkdir()
+            (workspace / "experience").mkdir()
+            for name in ("physical.exp",):
+                (workspace / "experience" / name).write_text("", encoding="utf-8")
+            service = AgentService(workspace)
+            context = ExecutionContext(
+                target=TargetConfig(mode=ExecutionMode.SSH, host="10.0.0.2"),
+                workspace=workspace,
+            )
+            item = FixPlanItem(
+                fix_id="fix-enable-tcp-syncookies",
+                check_id="kernel.tcp_syncookies",
+                target="10.0.0.2",
+                command=REMEDIATIONS["net.ipv4.tcp_syncookies"].command,
+                effect="启用 SYN cookies",
+                impact="低风险",
+                failure_handling="停止",
+                risk_level="low",
+            )
+            failed = CommandResult(
+                command="ssh", return_code=1, stdout="", stderr="failed", duration_ms=1
+            )
+            with mock.patch("src.core.service.build_executor") as build_executor:
+                build_executor.return_value.run.return_value = failed
+                with self.assertRaises(FixPlanError):
+                    service.apply_fix(context, [item], confirm=True)
+            self.assertEqual(
+                len(list((workspace / "oplog").glob("modify-fix-*.log"))), 1
+            )
+
+    def test_apply_fix_node_returns_failed_item_without_raising(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workspace = Path(temp_dir)
+            (workspace / "oplog").mkdir()
+            (workspace / "experience").mkdir()
+            (workspace / "experience" / "physical.exp").write_text("", encoding="utf-8")
+            service = AgentService(workspace)
+            context = ExecutionContext(
+                target=TargetConfig(mode=ExecutionMode.SSH, host="10.0.0.2"),
+                workspace=workspace,
+            )
+            items = [
+                FixPlanItem(
+                    fix_id="fix-enable-tcp-syncookies",
+                    check_id="kernel.tcp_syncookies",
+                    target="10.0.0.2",
+                    command=REMEDIATIONS["net.ipv4.tcp_syncookies"].command,
+                    effect="启用 SYN cookies",
+                    impact="低风险",
+                    failure_handling="停止",
+                    risk_level="low",
+                ),
+                FixPlanItem(
+                    fix_id="fix-enable-conntrack-tcp-be-liberal",
+                    check_id="k8s.conntrack_tcp_be_liberal",
+                    target="10.0.0.2",
+                    command=REMEDIATIONS[
+                        "net.netfilter.nf_conntrack_tcp_be_liberal"
+                    ].command,
+                    effect="启用 conntrack 放行乱序包",
+                    impact="低风险",
+                    failure_handling="停止",
+                    risk_level="low",
+                ),
+            ]
+            failed = CommandResult(
+                command="ssh", return_code=1, stdout="", stderr="failed", duration_ms=1
+            )
+            with mock.patch("src.core.service.build_executor") as build_executor:
+                build_executor.return_value.run.return_value = failed
+                results = service.apply_fix_node(context, items)
+            # 首项失败即停止，不执行后续项，也不向调用方抛异常。
+            self.assertEqual(len(results), 1)
+            self.assertFalse(results[0].success)
+            self.assertEqual(build_executor.return_value.run.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -209,7 +209,7 @@ k8s 检查拆为两层：
 
 - 新增 `parse_cluster_check_results(payload)`，聚合 `results` 与 `nodes[].check.results`，保留每条结果的 `target`（节点 IP）与 `fix_plan` 所需的 `details`；现有 `parse_check_results()` 保持不动。
 - `plan-fix` 根据 `scope` 分发：单机结果走原逻辑，集群结果走聚合逻辑，产出带 `target` 的 `FixPlanItem` 列表。
-- **V1.5 阶段 `apply-fix` 仍按单节点执行**：用户按 `FixPlanItem.target` 逐节点运行现有 `apply-fix --target <node>`；按 `target` 自动路由批量执行见第 7 节。
+- **V1.5 阶段 `apply-fix` 仍按单节点执行**：用户按 `FixPlanItem.target` 逐节点运行现有 `apply-fix --target <node>`；按 `target` 自动路由批量执行见第 7 节（阶段 4 已通过 `apply-fix-cluster` 落地，单机 `apply-fix` 保持不变）。
 
 ## 6. 主机侧扩展能力
 
@@ -289,10 +289,10 @@ k8s 检查拆为两层：
 按“先禁止明确危险的操作，再收敛到只允许已定义动作”的顺序推进：
 
 1. **命令黑名单（初始版本，已落地）**：`src/remediations/command_policy.py` 定义 `CommandPolicy` 与 `DEFAULT_DENYLIST`，`apply-fix` 在 `--confirm` 校验后、执行前逐项校验；命中黑名单即抛 `FixPlanError` 并立即停止，不执行任何命令、不写 `oplog/`。校验前展开 `sh -c '...'` / `bash -c '...'` 内层命令，避免嵌套绕过。
-2. **命令白名单（已落地）**：`CommandPolicy` 默认启用双控——命令必须同时「不命中黑名单」且「与 `DEFAULT_ALLOWLIST` 中的完整修复命令完全一致」。白名单以 `remediations/` 中已定义的修复命令为集合，整条命令 `fullmatch` 校验，阻止执行计划 JSON 中任意篡改或拼接的命令；`allowlist=()` 可显式关闭白名单仅保留黑名单。
+2. **命令白名单（已落地）**：`CommandPolicy` 默认启用双控——命令必须同时「不命中黑名单」且「与 `DEFAULT_ALLOWLIST` 中的完整修复命令完全一致」。白名单以 `remediations/` 中已定义的修复命令与受控工具安装命令（`tool_install.py` 生成的 4 个包 × 3 种包管理器）为集合，整条命令 `fullmatch` 校验，阻止执行计划 JSON 中任意篡改或拼接的命令；`allowlist=()` 可显式关闭白名单仅保留黑名单。
 3. **SSH 密码脱敏（已落地）**：`CommandResult.command` 不得携带明文 `TARGET_PASSWORD` / `JUMP_PASSWORD`，`oplog/`、经验记录与修复结果 JSON 落盘/输出前统一脱敏。
 4. **变更审计与回滚（已落地）**：sysctl 修复命令在修改前将 `/etc/sysctl.conf`、`/etc/sysctl.d/` 等现有文件备份为 `<原路径>.devops-agent.bak`；`FixPlanItem` 与 `oplog/` 记录 `backup_files` 与按实际值生成的 `rollback_command`。
-5. **风险分级（已落地）**：每个 `RemediationDefinition` 与 `FixPlanItem` 包含 `risk_level`（`low` / `medium` / `high`），无人值守仅允许 `low` 级白名单项（阶段 4 消费）。
+5. **风险分级（已落地，阶段 4 已消费）**：每个 `RemediationDefinition` 与 `FixPlanItem` 包含 `risk_level`（`low` / `medium` / `high`），`apply-fix-cluster --unattended` 仅允许 `low` 级白名单项，其余进入 `skipped_items`。
 
 初始黑名单（`DEFAULT_DENYLIST`）覆盖范围：
 
@@ -319,6 +319,18 @@ k8s 检查拆为两层：
 - 显式参数：`--unattended`、`--batch-size`、`--max-failure`、`--canary`，默认全部关闭；`docs/fix-confirmation.md` 需同步增加无人值守模式的授权与审计要求。
 - 执行策略：按白名单过滤 → 风险分级过滤 → 灰度（先 1 台 canary，观察后继续）→ 分批执行 → 失败即停并保留未完成清单 → 输出逐节点结果与回滚提示。
 - 并发控制：默认串行；开启并发时限制最大并发数，避免对生产集群同时施压。
+
+实现落点（已完成）：
+
+- 入口新增 `apply-fix-cluster --config <集群配置> --input <plan-fix 输出> --output <结果> --confirm [--unattended] [--canary] [--batch-size N] [--max-failure N] [--install-confirmed-tools --check-result <check-k8s 输出>]`，单机 `apply-fix` 参数与行为完全不变。
+- `AgentService` 抽出单条执行 `_execute_fix_item()`；`apply_fix()` 保持失败抛 `FixPlanError`，新增 `apply_fix_node()` 返回逐项结果且失败项后停止不抛异常；新增 `install_tool()` 执行受控工具安装并写 `oplog`。
+- 可自动安装工具与包管理器命令集中在 `src/remediations/tool_install.py`（`ethtool`、`smartctl`、`dmidecode`、`ipmitool` 对应包；`apt-get`/`yum`/`dnf`），其完整命令纳入 `CommandPolicy` 白名单；`nvidia-smi`/`rocm-smi` 永不自动安装，仅记录 `manual_install_required`。
+- 工具安装双控：CLI `--install-confirmed-tools` 且 `tool_whitelist.<tool>=true`；单包安装失败记录到 `tool_install.failed` 后继续修复，不中断节点。
+- canary 语义：首个可执行节点成功自动继续；失败立即停止，剩余节点进入 `pending_items` 待人工复核后重跑（不提供失败后自动或交互继续）。
+- 失败即停与未完成清单：失败节点内失败项之后的条目与未达到执行条件的节点全部记入 `pending_items`；`--max-failure` 按失败节点计数。
+- 串行执行：阶段 4 不做并发，`--batch-size` 仅控制分批边界与失败停止检查；并发留待后续评估。
+- 审计：日志时间戳改为微秒级避免同秒覆盖；单条修复 `modify-fix-*.log`、工具安装 `modify-install-tool-<tool>-*.log`、批量摘要 `modify-apply-fix-batch-*.log`。
+- 测试与文档：`src/orchestration/__tests__/test_batch_runner.py`、`src/remediations/__tests__/test_tool_install.py`、`src/executors/__tests__/test_apply_fix_flow.py`、`src/__tests__/test_main.py`；`docs/fix-confirmation.md`、`docs/architecture.md`、`docs/execution-flow.md`、`README.md`、`third-depend/README.md` 已同步。
 
 ### 7.3 阶段 B：Ansible 编排（可选后端）
 
@@ -363,7 +375,7 @@ k8s 检查拆为两层：
 2. **阶段 1（V1.5，通道 A 只读，已完成）**：配置模型 + `K8sClusterDetector` + 8 个采集组 + 9 条集群级只读规则（含 apiserver/etcd 配置检查）+ `check-k8s` 输出；支持 `master_ssh` 与 `direct_api` 两种入口，默认 `node_scope=none`。
 3. **阶段 2（V1.5，通道 B 与主机增强，已完成）**：`src/core/node_targets.py` 负责 `node_scope` 枚举、`max_nodes` 校验与模板/例外凭证解析；`AgentService.check_cluster()` 逐节点复用 `check()` 并在不可达时降级记录 `nodes[].error` 与 `node_collection_errors`，`summary` 区分 `checked_nodes` / `unreachable_nodes` / `issue_nodes`；新增 `parse_cluster_check_results()` 并让 `plan-fix` 按 `scope` 分发；`resource.partition_usage` 与 `os_profile`（`src/detectors/os_profile.py`）完成多分区磁盘与 OS 差异适配。
 4. **阶段 3（V2，节点插件与主机扩展，已完成）**：`src/checks/k8s_node/node_plugin_checks.py` 新增 CNI/CRI/kubelet 协同规则 4 条（`k8s.cni_plugin_config`、`k8s.cri_systemd_cgroup`、`k8s.cri_sandbox_image`、`k8s.kubelet_runtime_socket`，控制面 `pod_cidr` 经 `ExecutionContext.cluster_facts` 注入，单机无该事实时标 `unknown`）；`src/checks/physical/extended_checks.py` 新增 GPU/链路/带宽 3 条规则，`hardware_checks.py` 新增硬件巡检 5 条规则（仅物理事实装配）；`src/checks/thresholds.py` 与 `--thresholds-file` 落地可配置阈值；`src/checks/tool_whitelist.py` 落地工具缺失识别与确认提示（阶段 3 不执行安装）；`collect_system_info.sh` 扩展采集 `node_plugins`、`gpu`、`network_link`、`network_bandwidth`、`hardware`、`tools`；`metrics/` 清单同步更新。
-5. **阶段 4（V2，受控批量修复）**：完成白名单双控与密码脱敏后，实现 Python 侧按 `target` 路由、灰度与失败即停。
+5. **阶段 4（V2，受控批量修复，已完成）**：`src/orchestration/batch_runner.py` + `src/remediations/tool_install.py` + `src/main.py` 的 `apply-fix-cluster` 落地按 `target` 路由、低风险过滤、canary 失败即停、分批与最大失败数、`pending_items` 未完成清单、串行执行与批量审计；工具安装按 `--install-confirmed-tools` + `tool_whitelist` 双控仅安装 4 个包；单机 `apply-fix` 行为不变。
 6. **阶段 5（V3，可选）**：无人值守风险分级与 Ansible 编排后端，需单独确认后启动。
 
 ## 11. 已确认的决策
@@ -374,3 +386,4 @@ k8s 检查拆为两层：
 4. **集群级修复**：维持全部只读。
 5. **阈值与工具白名单**：按业务场景可配置，配置项见第 2 节与第 6 节。
 6. **安全性前置**：先做命令黑名单并给出初始版本，最终支持黑名单 + 白名单双控；SSH 密码脱敏、备份回滚与风险分级已在阶段 0 落地。
+7. **阶段 4 批量修复取舍**：新增 `apply-fix-cluster` 子命令（不改单机 `apply-fix`）；阶段 4 仅串行不并发；工具安装采用 `--install-confirmed-tools` + `tool_whitelist.<tool>=true` 双控、仅 4 个包、GPU 驱动不装、失败记录后继续；canary 首节点失败即停，剩余进入 `pending_items`，人工复核后重跑。

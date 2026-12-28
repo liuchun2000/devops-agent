@@ -6,7 +6,7 @@
 - 通过 SSH 远程执行
 - 通过跳板机 SSH 远程执行
 
-当前已包含 **k8s 通道 A 集群级只读检查**、按 `node_scope` 显式开启的 **通道 B 节点枚举与汇总**，以及节点插件协同、GPU/带宽与物理机硬件巡检只读规则；**不包含 Ansible 编排**，也 **不包含按 target 自动路由的批量修复**（节点修复仍按单节点执行）。
+当前已包含 **k8s 通道 A 集群级只读检查**、按 `node_scope` 显式开启的 **通道 B 节点枚举与汇总**，以及节点插件协同、GPU/带宽与物理机硬件巡检只读规则；支持通过 `apply-fix-cluster` 进行**受控串行批量修复**（按 `target` 路由、风险过滤、灰度、失败即停）；**不包含 Ansible 编排**。
 
 ## 当前能力
 
@@ -35,7 +35,7 @@ V1 已支持以下主链路：
 - 物理机硬件巡检（`hardware.inventory`、`hardware.smart`、`hardware.memory_ecc`、`hardware.cpu_mce`、`hardware.ipmi`，仅物理事实装配，只读提示）
 - 显式指定 `k8s-node` 时，额外检查 bridge 流量 iptables/ip6tables 与 conntrack 乱序包放行参数（均支持自动修复），以及 CNI/CRI/kubelet 协同一致性（`k8s.cni_plugin_config`、`k8s.cri_systemd_cgroup`、`k8s.cri_sandbox_image`、`k8s.kubelet_runtime_socket`，只读提示）
 
-阈值默认值与覆盖方式见 `docs/k8s-cluster-check-design.md` 第 2 节；单机 `check` 可用可选 `--thresholds-file` 传入与集群 `thresholds` 同结构的 JSON，未传时沿用默认阈值。规则输出的 `details.thresholds` 始终记录实际生效值。`tool_whitelist.<tool>=true` 仅表示用户已确认该工具可安装，阶段 3 只输出缺失与确认状态，不自动安装。
+阈值默认值与覆盖方式见 `docs/k8s-cluster-check-design.md` 第 2 节；单机 `check` 可用可选 `--thresholds-file` 传入与集群 `thresholds` 同结构的 JSON，未传时沿用默认阈值。规则输出的 `details.thresholds` 始终记录实际生效值。`tool_whitelist.<tool>=true` 表示用户已确认该工具可安装，巡检阶段只输出缺失与确认状态；批量修复时配合 `--install-confirmed-tools` 仅自动安装 `ethtool`、`smartmontools`、`dmidecode`、`ipmitool` 对应包，GPU 驱动需人工安装。
 
 当前采集结果还会附带：
 
@@ -82,6 +82,7 @@ V1 已支持以下主链路：
 - `src/detectors/`：系统识别与环境采集
 - `src/checks/`：巡检规则
 - `src/remediations/`：修复动作定义
+- `src/orchestration/`：受控批量修复编排（后续 Ansible 后端预留）
 - `src/storage/`：日志、经验、连接、模型配置读写
 - `src/shell/`：可复用 shell 脚本
 - `metrics/`：按 OS 和角色维护的采集指标清单
@@ -240,8 +241,8 @@ python3 -m src.main check-k8s \
 - `node_scope=all` 时从集群节点列表枚举全部节点，`node_scope=explicit` 按 `explicit_nodes`（节点名或 IP）过滤；超过 `max_nodes`（默认 50）直接报错要求显式调整配置
 - 节点默认使用 `node_ssh_template` 统一 SSH 凭证（支持 `password_ref` 引用 `env:VAR` 或 `third-depend/` 下文件，避免明文入库），`node_credential_exceptions` 按节点名映射到 `third-depend/` 连接配置文件时优先使用例外配置
 - 每个节点复用单机 `check()` 与 `k8s-node` 规则集；不可达节点在 `nodes[].error` 与 `node_collection_errors` 中记录脱敏后的错误，`check` 为 `null`，其余节点继续检查；`summary` 区分 `checked_nodes`、`unreachable_nodes`、`issue_nodes`
-- 输出的 `results` 与 `nodes[].check.results` 可直接作为 `plan-fix` 输入；集群级规则全部只读，节点级修复计划保留节点 IP 作为 `target`，V1.5 按单节点执行 `apply-fix`
-- 集群配置中的 `thresholds` 对集群级与节点级规则统一生效，`tool_whitelist` 只输出缺失工具的确认状态（阶段 3 不自动安装）；控制面采集到的 `pod_cidr` 会传递给节点级 CNI 规则做一致性比对
+- 输出的 `results` 与 `nodes[].check.results` 可直接作为 `plan-fix` 输入；集群级规则全部只读，节点级修复计划保留节点 IP 作为 `target`，可用单机 `apply-fix` 逐节点执行，或使用 `apply-fix-cluster` 按配置批量路由执行
+- 集群配置中的 `thresholds` 对集群级与节点级规则统一生效，`tool_whitelist` 记录缺失工具确认状态（批量修复时配合 `--install-confirmed-tools` 安装已确认工具包）；控制面采集到的 `pod_cidr` 会传递给节点级 CNI 规则做一致性比对
 
 ## 生成修复计划
 
@@ -290,6 +291,28 @@ python3 -m src.main apply-fix \
 - 修复失败时会立即停止
 - SSH 场景下，`sudo` 会通过密码自动提权；密码在 `CommandResult`、操作日志、经验记录和结果 JSON 中统一脱敏
 
+## 批量执行集群修复计划
+
+集群巡检生成聚合 `plan-fix` 后，可按集群配置对多个节点受控串行执行：
+
+```bash
+python3 -m src.main apply-fix-cluster \
+  --config k8s-cluster.json \
+  --input /tmp/devops-agent-fix-plan.json \
+  --output /tmp/devops-agent-batch-result.json \
+  --confirm
+```
+
+说明：
+
+- `--confirm` 始终必填；节点凭证复用集群配置的 `node_ssh_template` 与 `node_credential_exceptions`
+- `--unattended`：无人值守模式，仅执行 `risk_level=low` 的白名单项，其余进入 `skipped_items`（原因 `risk_level_not_allowed`）；显式 `--confirm` 模式不按风险等级拦截
+- `--canary`：首个节点作为灰度执行，成功则继续剩余节点；失败立即停止，剩余节点进入 `pending_items`，需人工复核后重跑
+- `--batch-size N`：每批节点数，`0` 表示不拆分；当前固定串行执行，不做并发
+- `--max-failure N`：允许的最大失败节点数（默认 `1`），达到后停止，未执行节点与条目进入 `pending_items`
+- `--install-confirmed-tools`：需同时提供 `--check-result <check-k8s 输出>`，仅安装 `tool_whitelist.<tool>=true` 且缺失的 `ethtool`、`smartctl`、`dmidecode`、`ipmitool`；`nvidia-smi`/`rocm-smi` 不自动安装；单个安装失败记录到 `tool_install.failed` 后继续修复
+- 执行前先校验整份计划，命中黑名单或白名单外命令直接拒绝且无任何执行；输出包含 `summary`、`tool_install`、`nodes`、`skipped_items`、`pending_items`，摘要另行写入 `oplog/modify-apply-fix-batch-*.log`
+
 ## 输出与记录
 
 - 巡检结果：由 `--output` 指定 JSON 文件
@@ -314,8 +337,7 @@ python3 -m src.main apply-fix \
 - 只支持本地执行和 SSH/跳板 SSH 执行
 - 不支持 Ansible 编排
 - k8s 巡检支持通道 A（集群级只读，两种入口）与显式开启的通道 B（节点枚举、逐节点复用单机巡检、不可达降级与聚合修复计划），默认 `node_scope=none`
-- 节点级修复计划按 `target` 逐节点手动执行 `apply-fix`，不支持按 target 自动路由的批量修复
-- 不支持复杂的无人值守批量修复
-- 工具白名单当前只记录确认状态，不自动安装缺失工具包；AMD GPU 仅检测并提示缺少 `rocm-smi` 或不支持指标解析，指标判定以 NVIDIA 为主
+- 支持 `apply-fix-cluster` 受控串行批量修复（按 target 路由、低风险过滤、canary、分批、失败即停、未完成清单）；单机 `apply-fix` 行为保持不变，暂不支持并发执行与 Ansible 编排
+- 工具白名单仅在批量修复显式开启 `--install-confirmed-tools` 时安装 4 个已确认包，GPU 驱动不自动安装；AMD GPU 仅检测并提示缺少 `rocm-smi` 或不支持指标解析，指标判定以 NVIDIA 为主
 
 后续可以继续沿着已有骨架扩展到更多规则、更多修复项，以及 k8s 检查能力。

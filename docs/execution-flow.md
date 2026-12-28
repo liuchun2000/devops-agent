@@ -22,7 +22,7 @@
 1. 读取 `check` 或 `check-k8s` 输出结果。
 2. `scope=k8s-cluster` 时用 `parse_cluster_check_results()` 聚合集群级 `results` 与 `nodes[].check.results`，否则按单机结果解析。
 3. 过滤存在修复定义的问题项。
-4. 生成待确认修复计划；节点级计划保留节点 IP 作为 `target`，V1.5 按单节点执行 `apply-fix`。
+4. 生成待确认修复计划；节点级计划保留节点 IP 作为 `target`，可用单机 `apply-fix` 逐节点执行，或交由 `apply-fix-cluster` 批量路由执行。
 
 ## apply-fix
 
@@ -32,3 +32,13 @@
 4. 逐项执行修复动作：sysctl 类先将现有配置文件备份为 `<原路径>.devops-agent.bak`，再立即生效并持久化。
 5. 记录日志并沉淀经验，日志与结果输出前对密码等敏感字段脱敏，同时记录 `risk_level`、`backup_files` 与 `rollback_command`。
 6. 任一修复失败时停止并报错。
+
+## apply-fix-cluster
+
+1. 读取集群配置、`plan-fix` 输出的聚合修复计划；启用 `--install-confirmed-tools` 时必须同时提供 `check-k8s` 输出。
+2. 检查 `--confirm`、`--batch-size`、`--max-failure` 参数合法性；校验整份计划命令策略（含会被风险过滤跳过的条目），任一违规立即停止且不执行。
+3. 按 `FixPlanItem.target` 分组；`--unattended` 时过滤非 `low` 风险项到 `skipped_items`（`risk_level_not_allowed`），节点无可执行项记为 `skipped`。
+4. 逐节点复用 `build_node_target()` 解析 SSH 目标与凭证；可选先执行工具安装（`--install-confirmed-tools` 且 `tool_whitelist.<tool>=true` 双控，仅 4 个包，失败记录后继续）。
+5. 调用 `AgentService.apply_fix_node()` 串行执行节点条目：逐项执行、记录 `modify-fix-*` 日志与经验，遇到失败项立即停止该节点并返回已执行结果。
+6. 控制策略：`--canary` 首节点失败即停、成功自动继续；`--batch-size` 拆分批次；失败节点数达到 `--max-failure` 后停止，未执行节点与条目进入 `pending_items`。
+7. 输出 `summary`、`tool_install`、`nodes`（含逐项结果与回滚信息）、`skipped_items`、`pending_items`，并将批量摘要写入 `oplog/modify-apply-fix-batch-*.log`。

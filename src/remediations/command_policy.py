@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Sequence
 
 from src.remediations.fixes import REMEDIATIONS
+from src.remediations.tool_install import build_install_allowlist_patterns
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,10 +99,10 @@ DEFAULT_DENYLIST: tuple[CommandRule, ...] = (
     CommandRule("deny-selinux-disable", r"\bsetenforce\s+0\b", "禁止关闭 SELinux 强制模式"),
 )
 
-# 白名单以 remediations/ 中已定义的完整修复命令为唯一集合，与黑名单共同构成双控。
+# 白名单以 remediations/ 中已定义的完整修复命令与受控工具安装命令为唯一集合，与黑名单共同构成双控。
 DEFAULT_ALLOWLIST: tuple[str, ...] = tuple(
     re.escape(definition.command) for definition in REMEDIATIONS.values()
-)
+) + build_install_allowlist_patterns()
 
 _SHELL_C_WRAPPER = re.compile(r"""\b(?:sh|bash)\s+-c\s+(['"])(.*?)\1""", re.DOTALL)
 

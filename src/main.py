@@ -5,13 +5,21 @@ import json
 from pathlib import Path
 
 from src.checks.thresholds import resolve_thresholds
-from src.core.models import ExecutionContext, ExecutionMode, TargetConfig, TargetRole
+from src.core.exceptions import ConfigurationError
+from src.core.models import (
+    ExecutionContext,
+    ExecutionMode,
+    FixPlanItem,
+    TargetConfig,
+    TargetRole,
+)
 from src.core.service import (
     AgentService,
     parse_check_results,
     parse_cluster_check_results,
 )
 from src.core.utils import dump_json_file, load_json_file, sanitize_payload
+from src.orchestration.batch_runner import run_batch_fix
 from src.storage.connection_store import ConnectionStore
 
 
@@ -60,6 +68,36 @@ def build_parser() -> argparse.ArgumentParser:
     apply_fix_parser.add_argument("--input", required=True)
     apply_fix_parser.add_argument("--output", required=True)
     apply_fix_parser.add_argument("--confirm", action="store_true")
+
+    batch_fix_parser = subparsers.add_parser(
+        "apply-fix-cluster", help="按集群配置批量执行聚合修复计划"
+    )
+    batch_fix_parser.add_argument(
+        "--config", required=True, help="third-depend/ 下的集群配置文件名或绝对路径"
+    )
+    batch_fix_parser.add_argument("--input", required=True, help="plan-fix 输出 JSON")
+    batch_fix_parser.add_argument("--output", required=True)
+    batch_fix_parser.add_argument(
+        "--check-result", help="check-k8s 输出 JSON，启用工具安装时用于读取节点缺失工具与包管理器"
+    )
+    batch_fix_parser.add_argument("--confirm", action="store_true")
+    batch_fix_parser.add_argument(
+        "--unattended", action="store_true", help="无人值守模式，仅执行 low 风险白名单项"
+    )
+    batch_fix_parser.add_argument(
+        "--canary", action="store_true", help="先将首个节点作为灰度执行，失败即停"
+    )
+    batch_fix_parser.add_argument(
+        "--batch-size", type=int, default=0, help="每批节点数，0 表示不拆分批次"
+    )
+    batch_fix_parser.add_argument(
+        "--max-failure", type=int, default=1, help="允许的最大失败节点数，达到后停止"
+    )
+    batch_fix_parser.add_argument(
+        "--install-confirmed-tools",
+        action="store_true",
+        help="安装 tool_whitelist 已确认缺失的工具包，需同时提供 --check-result",
+    )
     return parser
 
 
@@ -121,17 +159,41 @@ def main() -> None:
     if args.command == "apply-fix":
         context = ExecutionContext(target=build_target_config(args, workspace), workspace=workspace)
         payload = load_json_file(Path(args.input))
-        fix_items = []
-        from src.core.models import FixPlanItem
-
-        for item in payload.get("fix_plan", []):
-            fix_items.append(FixPlanItem(**item))
+        fix_items = [FixPlanItem(**item) for item in payload.get("fix_plan", [])]
         results = [
             result.to_dict()
             for result in service.apply_fix(context, fix_items, confirm=args.confirm)
         ]
         dump_json_file(Path(args.output), {"results": results})
         print(json.dumps(sanitize_payload({"results": results}), ensure_ascii=False, indent=2))
+        return
+
+    if args.command == "apply-fix-cluster":
+        if args.install_confirmed_tools and not args.check_result:
+            raise ConfigurationError(
+                "--install-confirmed-tools 需要同时提供 --check-result 以识别缺失工具与包管理器"
+            )
+        store = ConnectionStore(workspace / "third-depend")
+        config = store.load_cluster_config(args.config)
+        plan_payload = load_json_file(Path(args.input))
+        fix_items = [FixPlanItem(**item) for item in plan_payload.get("fix_plan", [])]
+        cluster_payload = (
+            load_json_file(Path(args.check_result)) if args.check_result else {}
+        )
+        result = run_batch_fix(
+            service,
+            config,
+            cluster_payload,
+            fix_items,
+            confirm=args.confirm,
+            unattended=args.unattended,
+            canary=args.canary,
+            batch_size=args.batch_size,
+            max_failure=args.max_failure,
+            install_confirmed_tools=args.install_confirmed_tools,
+        )
+        dump_json_file(Path(args.output), result)
+        print(json.dumps(sanitize_payload(result), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
