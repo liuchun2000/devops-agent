@@ -1,0 +1,16 @@
+{
+  "cluster_name": "prod-main",
+  "entry_mode": "master_ssh",
+  "api_server": "https://<master-ip>:6443",
+  "kubeconfig": "/etc/kubernetes/admin.conf",
+  "master": {
+    "mode": "ssh",
+    "host": "<master-ip>",
+    "user": "<ssh-user>",
+    "port": 22,
+    "password": "<placeholder>",
+    "role": "k8s-node"
+  },
+  "node_scope": "none",
+  "api_timeout": 15
+}

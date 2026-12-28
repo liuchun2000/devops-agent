@@ -23,7 +23,8 @@ from src.core.models import (
 from src.core.service import AgentService
 from src.detectors.system import DEFAULT_COLLECTION_SCRIPT
 from src.executors.base import BaseExecutor
-from src.main import build_target_config
+from src.main import build_parser, build_target_config
+from src.storage.connection_store import ConnectionStore
 
 
 class FakeCheckExecutor(BaseExecutor):
@@ -143,6 +144,27 @@ class MainFlowTestCase(unittest.TestCase):
             logs = list((workspace / "oplog").glob("modify-check-*.log"))
             self.assertEqual(len(logs), 1)
             self.assertEqual(json.loads(logs[0].read_text())["target_role"], "k8s-node")
+
+    def test_check_k8s_parser_and_example_config(self) -> None:
+        args = build_parser().parse_args(
+            [
+                "check-k8s",
+                "--config",
+                "k8s-cluster.example.json",
+                "--output",
+                "/tmp/devops-agent-k8s-cluster.json",
+            ]
+        )
+        self.assertEqual(args.command, "check-k8s")
+        self.assertEqual(args.config, "k8s-cluster.example.json")
+        workspace = Path(__file__).resolve().parent.parent.parent
+        config = ConnectionStore(workspace / "third-depend").load_cluster_config(
+            args.config
+        )
+        self.assertEqual(config.cluster_name, "prod-main")
+        self.assertEqual(config.entry_mode, "master_ssh")
+        self.assertEqual(config.node_scope, "none")
+        self.assertIsNotNone(config.master)
 
 
 if __name__ == "__main__":

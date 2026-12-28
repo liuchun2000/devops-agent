@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from src.core.exceptions import ConfigurationError
 from src.core.utils import dump_json_file
 from src.storage.connection_store import ConnectionStore
 from src.storage.log_store import OperationLogStore
@@ -61,6 +62,38 @@ class StorageTestCase(unittest.TestCase):
                     self.assertNotIn("root pass", text)
                     self.assertNotIn("jumppass", text)
                     self.assertIn("***", text)
+
+    def test_load_cluster_config(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "cluster.json").write_text(
+                json.dumps(
+                    {
+                        "cluster_name": "prod-main",
+                        "entry_mode": "master_ssh",
+                        "kubeconfig": "/etc/kubernetes/admin.conf",
+                        "master": {
+                            "mode": "ssh",
+                            "host": "10.0.0.2",
+                            "user": "ops",
+                            "role": "k8s-node",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            config = ConnectionStore(root).load_cluster_config("cluster.json")
+            self.assertEqual(config.cluster_name, "prod-main")
+            self.assertEqual(config.node_scope, "none")
+            self.assertEqual(config.api_timeout, 15)
+            self.assertIsNotNone(config.master)
+            self.assertEqual(config.master.host, "10.0.0.2")
+
+            (root / "invalid.json").write_text(
+                json.dumps({"entry_mode": "direct_api"}), encoding="utf-8"
+            )
+            with self.assertRaises(ConfigurationError):
+                ConnectionStore(root).load_cluster_config("invalid.json")
 
 
 if __name__ == "__main__":

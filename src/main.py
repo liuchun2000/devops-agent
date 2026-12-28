@@ -26,6 +26,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     check_parser.add_argument("--output", required=True)
 
+    cluster_parser = subparsers.add_parser(
+        "check-k8s", help="执行 k8s 集群级只读巡检（通道 A）"
+    )
+    cluster_parser.add_argument(
+        "--config", required=True, help="third-depend/ 下的集群配置文件名或绝对路径"
+    )
+    cluster_parser.add_argument("--output", required=True)
+
     plan_fix_parser = subparsers.add_parser("plan-fix", help="生成修复计划")
     plan_fix_parser.add_argument("--input", required=True)
     plan_fix_parser.add_argument("--output", required=True)
@@ -69,6 +77,14 @@ def main() -> None:
     if args.command == "check":
         context = ExecutionContext(target=build_target_config(args, workspace), workspace=workspace)
         payload = service.check(context)
+        dump_json_file(Path(args.output), payload)
+        print(json.dumps(sanitize_payload(payload), ensure_ascii=False, indent=2))
+        return
+
+    if args.command == "check-k8s":
+        store = ConnectionStore(workspace / "third-depend")
+        config = store.load_cluster_config(args.config)
+        payload = service.check_cluster(config)
         dump_json_file(Path(args.output), payload)
         print(json.dumps(sanitize_payload(payload), ensure_ascii=False, indent=2))
         return

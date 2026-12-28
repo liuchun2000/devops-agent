@@ -3,18 +3,27 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from src.checks.k8s_cluster.cluster_checks import (
+    build_cluster_checks,
+    run_cluster_checks,
+)
 from src.checks.runner import build_checks_for_role, run_checks
-from src.core.exceptions import FixPlanError
+from src.core.exceptions import ConfigurationError, FixPlanError
 from src.core.models import (
     CheckResult,
+    CheckStatus,
     ExecutionContext,
+    ExecutionMode,
     FixExecutionResult,
     FixPlanItem,
-    CheckStatus,
+    K8sClusterConfig,
     Severity,
     SuggestedFix,
     SuggestedFixStatus,
+    TargetConfig,
+    TargetRole,
 )
+from src.detectors.k8s_cluster import K8sClusterDetector
 from src.detectors.system import SystemDetector, classify_environment
 from src.executors.factory import build_executor
 from src.remediations.command_policy import CommandPolicy
@@ -31,6 +40,7 @@ class AgentService:
         self.log_store = OperationLogStore(workspace / "oplog")
         self.experience_store = ExperienceStore(workspace / "experience")
         self.system_detector = SystemDetector(workspace / "src/shell/collect_system_info.sh")
+        self.cluster_detector = K8sClusterDetector()
         self.command_policy = command_policy or CommandPolicy()
 
     def check(self, context: ExecutionContext) -> dict[str, Any]:
@@ -53,6 +63,59 @@ class AgentService:
                 "target": context.target.host,
                 "target_role": context.target.role.value,
                 "environment_type": environment_type,
+                "results": payload["results"],
+            },
+        )
+        return payload
+
+    def check_cluster(self, config: K8sClusterConfig) -> dict[str, Any]:
+        """通道 A 集群级只读巡检；节点枚举与逐节点执行属于阶段 2。"""
+        if config.node_scope != "none":
+            raise ConfigurationError("当前仅支持 node_scope=none 的集群级只读检查")
+        cluster_info = self.cluster_detector.detect(config)
+        context = ExecutionContext(
+            target=config.master
+            or TargetConfig(mode=ExecutionMode.LOCAL, role=TargetRole.K8S_NODE),
+            workspace=self.workspace,
+        )
+        results = run_cluster_checks(build_cluster_checks(), context, cluster_info)
+        payload = {
+            "cluster": config.cluster_name,
+            "scope": "k8s-cluster",
+            "entry_mode": cluster_info.entry_mode,
+            "node_scope": config.node_scope,
+            "target_role": TargetRole.K8S_NODE.value,
+            "environment_type": cluster_info.environment_type,
+            "control_plane": {
+                "api_status": cluster_info.api_status,
+                "nodes": cluster_info.nodes,
+                "control_plane": cluster_info.control_plane,
+                "etcd": cluster_info.etcd,
+                "workloads": cluster_info.workloads,
+                "events": cluster_info.events,
+                "certificates": cluster_info.certificates,
+                "networking": cluster_info.networking,
+            },
+            "collection_errors": cluster_info.collection_errors,
+            "results": [result.to_dict() for result in results],
+            "nodes": [],
+            "node_collection_errors": {},
+            "summary": {
+                "total_nodes": len(cluster_info.nodes),
+                "checked_nodes": 0,
+                "unreachable_nodes": 0,
+                "issue_nodes": 0,
+            },
+        }
+        self.log_store.write(
+            "check-k8s",
+            {
+                "action": "check-k8s",
+                "cluster": config.cluster_name,
+                "entry_mode": cluster_info.entry_mode,
+                "node_scope": config.node_scope,
+                "environment_type": cluster_info.environment_type,
+                "collection_errors": cluster_info.collection_errors,
                 "results": payload["results"],
             },
         )

@@ -6,7 +6,7 @@
 - 通过 SSH 远程执行
 - 通过跳板机 SSH 远程执行
 
-当前 **不包含 Ansible 编排**，也 **不包含 k8s 具体检查实现**。
+当前已包含 **k8s 通道 A 集群级只读检查**；**不包含 Ansible 编排**，也 **不包含通道 B 节点枚举与批量修复**。
 
 ## 当前能力
 
@@ -208,6 +208,23 @@ python3 -m src.main check \
 - [Linux K8s Node 清单](/Users/chunliu/work/github/devops-agent/metrics/linux-k8s-node-metrics.md)
 - [Linux VM 附加清单](/Users/chunliu/work/github/devops-agent/metrics/linux-vm-metrics.md)
 
+## 执行 k8s 集群级只读巡检（通道 A）
+
+先在 `third-depend/` 下按 `third-depend/k8s-cluster.example.json` 准备集群配置（真实配置不入库），然后执行：
+
+```bash
+python3 -m src.main check-k8s \
+  --config k8s-cluster.json \
+  --output /tmp/devops-agent-k8s-cluster.json
+```
+
+说明：
+
+- 支持 `master_ssh`（复用 SSH 登录 master，读取 kubeconfig 认证信息并调用 apiserver）与 `direct_api`（凭证来自 `api_token_ref` 文件引用或 `env:VAR` 环境变量引用），`auto` 按是否配置 `master` 选择入口
+- 默认 `node_scope=none`，只产出 9 条集群级只读规则，不修改集群配置
+- 单个采集组失败记入 `collection_errors`，相关规则输出 `error` 状态与 `suggested_fix=unknown`，不中断整体巡检
+- 输出的 `results` 可直接作为 `plan-fix` 输入；因集群级规则全部只读，修复计划为空
+
 ## 生成修复计划
 
 在 `check` 成功生成结果文件后，执行：
@@ -278,7 +295,7 @@ python3 -m src.main apply-fix \
 - 实现 physical/vm 基础规则集，以及 k8s-node 最小必需网络参数规则
 - 只支持本地执行和 SSH/跳板 SSH 执行
 - 不支持 Ansible 编排
-- 不支持 k8s 具体巡检逻辑
+- k8s 巡检仅支持通道 A（集群级只读，两种入口，默认 `node_scope=none`），不支持通道 B 节点枚举与批量修复
 - 不支持复杂的无人值守批量修复
 
 后续可以继续沿着已有骨架扩展到更多规则、更多修复项，以及 k8s 检查能力。

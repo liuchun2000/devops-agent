@@ -8,6 +8,14 @@
 4. 输出 JSON 结果，顶层附带 `target_role` 与 `environment_type`。
 5. 记录巡检日志。
 
+## check-k8s（通道 A，集群级只读）
+
+1. 读取 `third-depend/` 下的集群配置，解析入口模式（`master_ssh` / `direct_api` / `auto`）。
+2. 校验 `node_scope=none`（节点枚举与逐节点执行属于后续阶段）。
+3. 执行集群事实采集，8 个采集组按段返回；单项失败记入 `collection_errors`，不中断。
+4. 装配并执行 9 条集群级只读规则，输出 `scope=k8s-cluster` 的结果 JSON 与操作日志。
+5. 集群结果中的 `results` 可与现有 `plan-fix` 对接；因集群级规则全部只读，修复计划为空。
+
 ## plan-fix
 
 1. 读取 `check` 输出结果。

@@ -31,3 +31,12 @@
 - 连接时遇到主机指纹确认提示会自动接受
 - 如果通过 jumpserver 连接，需同时提供跳板机密码和目标机密码
 - 远端执行 `sudo` 命令时，会使用目标机密码自动完成提权
+
+## 集群巡检配置（check-k8s）
+
+`check-k8s --config <文件名>` 从本目录读取集群配置（也支持绝对路径），脱敏示例见 `k8s-cluster.example.json`。
+
+- `entry_mode` 支持 `master_ssh`、`direct_api`、`auto`（默认）；`master_ssh` 需配置 `master` 与 `kubeconfig`，`direct_api` 需配置 `api_server` 与 `api_token_ref`
+- `api_token_ref` 仅接受本地 token 文件路径或 `env:VAR` 环境变量引用，不写明文 token
+- `node_scope` 默认 `none`，当前仅支持通道 A 集群级只读检查
+- 真实连接信息、密码与 token 不纳入版本管理

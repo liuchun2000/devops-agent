@@ -172,3 +172,41 @@ class FixExecutionResult:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(slots=True)
+class K8sClusterConfig:
+    cluster_name: str
+    entry_mode: str = "auto"
+    api_server: str | None = None
+    kubeconfig: str | None = None
+    api_token_ref: str | None = None
+    master: TargetConfig | None = None
+    node_scope: str = "none"
+    explicit_nodes: list[str] = field(default_factory=list)
+    node_ssh_template: dict[str, Any] = field(default_factory=dict)
+    node_credential_exceptions: dict[str, str] = field(default_factory=dict)
+    tool_whitelist: dict[str, bool] = field(default_factory=dict)
+    thresholds: dict[str, Any] = field(default_factory=dict)
+    max_nodes: int = 50
+    api_timeout: int = 15
+    node_timeout: int = 30
+
+
+@dataclass(slots=True)
+class ClusterInfo:
+    cluster_name: str
+    entry_mode: str
+    environment_type: str = "unknown"
+    api_status: dict[str, Any] = field(default_factory=dict)
+    nodes: list[dict[str, Any]] = field(default_factory=list)
+    control_plane: dict[str, Any] = field(default_factory=dict)
+    etcd: dict[str, Any] = field(default_factory=dict)
+    workloads: dict[str, Any] = field(default_factory=dict)
+    events: list[dict[str, Any]] = field(default_factory=list)
+    certificates: dict[str, Any] = field(default_factory=dict)
+    networking: dict[str, Any] = field(default_factory=dict)
+    collection_errors: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
