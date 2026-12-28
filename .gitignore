@@ -5,4 +5,8 @@ __pycache__/
 *.pyo
 *.pyd
 .pytest_cache/
-
+.workbuddy
+implementation_note.md
+.venv
+AGENTS.md
+oplog/
