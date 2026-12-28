@@ -6,7 +6,7 @@
 - 通过 SSH 远程执行
 - 通过跳板机 SSH 远程执行
 
-当前已包含 **k8s 通道 A 集群级只读检查**，以及按 `node_scope` 显式开启的 **通道 B 节点枚举与汇总**；**不包含 Ansible 编排**，也 **不包含按 target 自动路由的批量修复**（节点修复仍按单节点执行）。
+当前已包含 **k8s 通道 A 集群级只读检查**、按 `node_scope` 显式开启的 **通道 B 节点枚举与汇总**，以及节点插件协同、GPU/带宽与物理机硬件巡检只读规则；**不包含 Ansible 编排**，也 **不包含按 target 自动路由的批量修复**（节点修复仍按单节点执行）。
 
 ## 当前能力
 
@@ -29,7 +29,13 @@ V1 已支持以下主链路：
 - 默认网络接口检查
 - `net.ipv4.tcp_syncookies` 检查
 - `net.ipv4.ip_forward` 检查
-- 显式指定 `k8s-node` 时，额外检查 bridge 流量 iptables/ip6tables 与 conntrack 乱序包放行参数（均支持自动修复）
+- GPU 健康检查（`resource.gpu_health`，NVIDIA `nvidia-smi` 温度/显存/ECC，无 GPU 时明确标记未检测）
+- 网卡链路状态检查（`resource.network_link`，link 状态、双工与协商速率降级）
+- 网卡带宽使用率检查（`resource.bandwidth_usage`，按接口能力计算吞吐占比）
+- 物理机硬件巡检（`hardware.inventory`、`hardware.smart`、`hardware.memory_ecc`、`hardware.cpu_mce`、`hardware.ipmi`，仅物理事实装配，只读提示）
+- 显式指定 `k8s-node` 时，额外检查 bridge 流量 iptables/ip6tables 与 conntrack 乱序包放行参数（均支持自动修复），以及 CNI/CRI/kubelet 协同一致性（`k8s.cni_plugin_config`、`k8s.cri_systemd_cgroup`、`k8s.cri_sandbox_image`、`k8s.kubelet_runtime_socket`，只读提示）
+
+阈值默认值与覆盖方式见 `docs/k8s-cluster-check-design.md` 第 2 节；单机 `check` 可用可选 `--thresholds-file` 传入与集群 `thresholds` 同结构的 JSON，未传时沿用默认阈值。规则输出的 `details.thresholds` 始终记录实际生效值。`tool_whitelist.<tool>=true` 仅表示用户已确认该工具可安装，阶段 3 只输出缺失与确认状态，不自动安装。
 
 当前采集结果还会附带：
 
@@ -39,6 +45,10 @@ V1 已支持以下主链路：
 - `vm_insights`：VM 场景下的 CPU 类型与 NUMA 相关事实
 - `os_profile`：由 `/etc/os-release` 归一化得到的 `os_family`、`os_profile`、`package_manager`；未适配发行版记 `collection_errors.os_profile=unsupported_os`
 - `partitions`：`df -P`/`df -i`/`lsblk` 采集到的挂载点、设备、文件系统、使用率、inode 使用率、磁盘类型与虚拟文件系统标记
+- `node_plugins`：`k8s-node` 角色下的 CNI、CRI、kubelet 事实（插件名、二进制、Pod CIDR、sandbox 镜像、cgroup 驱动、runtime socket 等）
+- `gpu`、`network_link`、`network_bandwidth`：GPU 指标、网卡链路状态与吞吐采样事实
+- `hardware`：物理机硬件巡检事实（资产信息、SMART、ECC、MCE、IPMI 传感器），VM 场景不采集
+- `tools`：`nvidia-smi`、`ethtool`、`smartctl`、`ipmitool`、`dmidecode` 等可选工具的存在性，用于输出安装确认提示
 - `collection_errors`：单项采集失败原因；采集失败不会中断流程，也不会被当作正常值判定
 
 本地与 SSH 模式共用 `src/shell/collect_system_info.sh` 作为唯一采集逻辑来源，SSH 模式以内联命令执行该脚本，不向远端写入临时文件。
@@ -104,6 +114,7 @@ python3 -m src.main check --mode local --output /tmp/devops-agent-check.json
 
 - 该命令适用于 Linux 本机
 - 输出文件为检查结果 JSON
+- 可选 `--thresholds-file <path>` 覆盖阈值（JSON，键与集群配置 `thresholds` 一致，如 `{"disk_usage_percent": {"warn": 70, "fail": 80}}`），不影响已有参数默认行为
 - 在非 Linux 本机上会直接报“不支持当前操作系统”
 
 ### 2. 执行 SSH 远程巡检
@@ -230,6 +241,8 @@ python3 -m src.main check-k8s \
 - 节点默认使用 `node_ssh_template` 统一 SSH 凭证（支持 `password_ref` 引用 `env:VAR` 或 `third-depend/` 下文件，避免明文入库），`node_credential_exceptions` 按节点名映射到 `third-depend/` 连接配置文件时优先使用例外配置
 - 每个节点复用单机 `check()` 与 `k8s-node` 规则集；不可达节点在 `nodes[].error` 与 `node_collection_errors` 中记录脱敏后的错误，`check` 为 `null`，其余节点继续检查；`summary` 区分 `checked_nodes`、`unreachable_nodes`、`issue_nodes`
 - 输出的 `results` 与 `nodes[].check.results` 可直接作为 `plan-fix` 输入；集群级规则全部只读，节点级修复计划保留节点 IP 作为 `target`，V1.5 按单节点执行 `apply-fix`
+- 集群配置中的 `thresholds` 对集群级与节点级规则统一生效，`tool_whitelist` 只输出缺失工具的确认状态（阶段 3 不自动安装）；控制面采集到的 `pod_cidr` 会传递给节点级 CNI 规则做一致性比对
+
 ## 生成修复计划
 
 在 `check` 成功生成结果文件后，执行：
@@ -297,11 +310,12 @@ python3 -m src.main apply-fix \
 当前 V1 仍然是第一阶段实现，边界如下：
 
 - 只支持 Linux 目标系统
-- 实现 physical/vm 基础规则集（含全分区使用率与 OS profile 归一化），以及 k8s-node 最小必需网络参数规则
+- 实现 physical/vm 基础规则集（含全分区使用率、OS profile 归一化、GPU/带宽与硬件巡检），以及 k8s-node 最小必需网络参数与 CNI/CRI/kubelet 协同规则
 - 只支持本地执行和 SSH/跳板 SSH 执行
 - 不支持 Ansible 编排
 - k8s 巡检支持通道 A（集群级只读，两种入口）与显式开启的通道 B（节点枚举、逐节点复用单机巡检、不可达降级与聚合修复计划），默认 `node_scope=none`
 - 节点级修复计划按 `target` 逐节点手动执行 `apply-fix`，不支持按 target 自动路由的批量修复
 - 不支持复杂的无人值守批量修复
+- 工具白名单当前只记录确认状态，不自动安装缺失工具包；AMD GPU 仅检测并提示缺少 `rocm-smi` 或不支持指标解析，指标判定以 NVIDIA 为主
 
 后续可以继续沿着已有骨架扩展到更多规则、更多修复项，以及 k8s 检查能力。

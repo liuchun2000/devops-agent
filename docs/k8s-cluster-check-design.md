@@ -215,6 +215,8 @@ k8s 检查拆为两层：
 
 阈值与工具包白名单均按业务场景可配置，配置入口为 `K8sClusterConfig.thresholds` 与 `tool_whitelist`（单机模式沿用同等配置结构）。工具包不在默认白名单时，先提示用户确认再安装；阈值在 `details` 中输出实际生效值，便于核对。
 
+实现落点：阈值定义与校验在 `src/checks/thresholds.py`（`DEFAULT_THRESHOLDS` 默认 6 组 warn/fail，非法键/缺项/`warn>=fail` 抛 `ConfigurationError`）；集群模式由 `K8sClusterConfig.thresholds` 注入 `ExecutionContext.thresholds`，单机模式通过可选参数 `--thresholds-file <json>` 注入，未传入时使用默认值，不改变既有参数行为。工具白名单确认逻辑在 `src/checks/tool_whitelist.py`：阶段 3 仅输出 `tool_confirmation`（`missing_tools`、`tool_whitelist.<tool>.confirmed`、`config_key`、`install_policy=stage3_detect_only`）与 `tool_missing_hint` 文案，不执行安装，实际安装留待阶段 4 批量执行。
+
 ### 6.1 多分区磁盘
 
 现有 `resource.disk_usage` 只针对根分区 `/`，保持其 `check_id` 与阈值不变以维持向后兼容；新增全分区采集与规则：
@@ -255,6 +257,13 @@ k8s 检查拆为两层：
 
 新增指标按 `target_role` 区分：`physical` 全量采集；`vm` 不采集宿主机硬件与 GPU 直通以外的事实，避免把物理机指标误套到 VM，符合 `AGENTS.md`“不得因复用而抹平指标差异”。
 
+实现落点：采集逻辑统一在 `src/shell/collect_system_info.sh`（`tools`、`gpu`、`network_link`、`network_bandwidth` 输出），解析在 `SystemDetector`（`_optional_dict_field` 容错缺字段），规则在 `src/checks/physical/extended_checks.py`：
+
+- `resource.gpu_health`：合并为 1 条规则，阈值 `gpu_temperature_celsius`（80/90）与 `gpu_memory_usage_percent`（90/95）；无 GPU 输出 PASS 并记 `details.gpu_present=false`，有 GPU 无设备指标记 `error`，AMD GPU 因 `rocm-smi` 指标未结构化解析记 `amd_metrics_not_supported` 提示，后续按需扩展。
+- `resource.network_link`：`link=false` 或半双工 fail，协商速率低于 `supported_max_mbps` warn，缺少 `ethtool` 或虚拟网卡不支持记 `error`/`unknown`。
+- `resource.bandwidth_usage`：按链路速率计算利用率，阈值 `bandwidth_usage_percent`（80/90）；链路速率未知时记 `link_speed_unavailable`，不把 0 当正常。
+- 测试与非标准环境路径通过环境变量覆盖：`DEVOPS_NET_STATS_ROOT`、`DEVOPS_BANDWIDTH_SAMPLE_INTERVAL`。
+
 ### 6.4 硬件巡检
 
 仅对 `physical` 角色启用，按 `metrics/linux-host-metrics.md` 追加硬件清单，并由 `collect_system_info.sh` 采集：
@@ -268,6 +277,8 @@ k8s 检查拆为两层：
 | `ipmi` | `ipmitool sensor list`（可选） | 温度/风扇/电源处于 non-normal → fail |
 
 依赖工具（`dmidecode`、`smartmontools`、`ipmitool`、`edac-utils`）不在默认白名单，先提示用户确认安装；`sudo` 权限不足或工具缺失时记入 `collection_errors`，规则输出 `error` + `unknown`。硬件类问题一律不提供自动修复。
+
+实现落点：采集在 `collect_system_info.sh` 的 `hardware` 段（`is_physical_host` 判定为物理事实时才采集，VM 下不采集），规则在 `src/checks/physical/hardware_checks.py`，每类 1 条共 5 条：`hardware.inventory`、`hardware.smart`、`hardware.memory_ecc`、`hardware.cpu_mce`、`hardware.ipmi`，全部 `suggested_fix=false` / `can_auto_fix=false`。规则装配在 `build_checks_for_role(role, environment_type)` 中按 `role != vm` 且探测 `environment_type != "vm"` 过滤：VM 不装配硬件规则。硬盘温度使用阈值 `hdd_temperature_celsius`（45/55）。
 
 ## 7. 批量无人值守修复与 Ansible 编排
 
@@ -351,7 +362,7 @@ k8s 检查拆为两层：
 1. **阶段 0（安全性前置，已完成）**：`src/remediations/command_policy.py` 黑名单与白名单双控已接入 `apply_fix()`；SSH 密码脱敏、sysctl 配置备份回滚与 `risk_level` 分级均已落地。
 2. **阶段 1（V1.5，通道 A 只读，已完成）**：配置模型 + `K8sClusterDetector` + 8 个采集组 + 9 条集群级只读规则（含 apiserver/etcd 配置检查）+ `check-k8s` 输出；支持 `master_ssh` 与 `direct_api` 两种入口，默认 `node_scope=none`。
 3. **阶段 2（V1.5，通道 B 与主机增强，已完成）**：`src/core/node_targets.py` 负责 `node_scope` 枚举、`max_nodes` 校验与模板/例外凭证解析；`AgentService.check_cluster()` 逐节点复用 `check()` 并在不可达时降级记录 `nodes[].error` 与 `node_collection_errors`，`summary` 区分 `checked_nodes` / `unreachable_nodes` / `issue_nodes`；新增 `parse_cluster_check_results()` 并让 `plan-fix` 按 `scope` 分发；`resource.partition_usage` 与 `os_profile`（`src/detectors/os_profile.py`）完成多分区磁盘与 OS 差异适配。
-4. **阶段 3（V2，节点插件与主机扩展）**：CNI/CRI/kubelet 协同规则、GPU/带宽、硬件巡检；先补 `metrics/` 清单、工具白名单确认与可配置阈值。
+4. **阶段 3（V2，节点插件与主机扩展，已完成）**：`src/checks/k8s_node/node_plugin_checks.py` 新增 CNI/CRI/kubelet 协同规则 4 条（`k8s.cni_plugin_config`、`k8s.cri_systemd_cgroup`、`k8s.cri_sandbox_image`、`k8s.kubelet_runtime_socket`，控制面 `pod_cidr` 经 `ExecutionContext.cluster_facts` 注入，单机无该事实时标 `unknown`）；`src/checks/physical/extended_checks.py` 新增 GPU/链路/带宽 3 条规则，`hardware_checks.py` 新增硬件巡检 5 条规则（仅物理事实装配）；`src/checks/thresholds.py` 与 `--thresholds-file` 落地可配置阈值；`src/checks/tool_whitelist.py` 落地工具缺失识别与确认提示（阶段 3 不执行安装）；`collect_system_info.sh` 扩展采集 `node_plugins`、`gpu`、`network_link`、`network_bandwidth`、`hardware`、`tools`；`metrics/` 清单同步更新。
 5. **阶段 4（V2，受控批量修复）**：完成白名单双控与密码脱敏后，实现 Python 侧按 `target` 路由、灰度与失败即停。
 6. **阶段 5（V3，可选）**：无人值守风险分级与 Ansible 编排后端，需单独确认后启动。
 

@@ -70,6 +70,11 @@ class ExecutionContext:
     started_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
+    # 规则层可配置阈值（已合并默认值）与工具包确认状态；单机与集群巡检统一从这里读取。
+    thresholds: dict[str, dict[str, float]] = field(default_factory=dict)
+    tool_whitelist: dict[str, bool] = field(default_factory=dict)
+    # 节点级规则需要但目前只存在于控制面的事实（如集群 pod_cidr），单机执行时为空。
+    cluster_facts: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -103,6 +108,13 @@ class SystemInfo:
     vm_insights: dict[str, Any] = field(default_factory=dict)
     os_profile: dict[str, Any] = field(default_factory=dict)
     partitions: list[dict[str, Any]] = field(default_factory=list)
+    # 阶段 3 追加的节点插件与主机扩展事实，均按“缺字段默认空”向后兼容。
+    node_plugins: dict[str, Any] = field(default_factory=dict)
+    gpu: dict[str, Any] = field(default_factory=dict)
+    network_link: dict[str, Any] = field(default_factory=dict)
+    network_bandwidth: dict[str, Any] = field(default_factory=dict)
+    hardware: dict[str, Any] = field(default_factory=dict)
+    tools: dict[str, bool] = field(default_factory=dict)
     collection_errors: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:

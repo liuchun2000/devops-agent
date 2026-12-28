@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.checks.base import BaseClusterCheck
+from src.checks.thresholds import threshold_value
 from src.core.exceptions import DevOpsAgentError
 from src.core.models import (
     CheckResult,
@@ -254,6 +255,12 @@ class ClusterEtcdHealthCheck(BaseClusterCheck):
         error = _collection_error(cluster_info, self.required_groups)
         if error:
             return _error_result(context, cluster_info, self.check_id, summary, error)
+        db_warn_percent = threshold_value(
+            context, "etcd_db_usage_percent", "warn", self.db_warn_percent
+        )
+        db_fail_percent = threshold_value(
+            context, "etcd_db_usage_percent", "fail", self.db_fail_percent
+        )
         etcd = cluster_info.etcd
         members = etcd.get("members") or []
         healthy = set(etcd.get("healthy_members") or [])
@@ -272,14 +279,14 @@ class ClusterEtcdHealthCheck(BaseClusterCheck):
             "db_size": db_size,
             "db_quota": db_quota,
             "db_usage_percent": db_usage_percent,
-            "thresholds": {"warn": self.db_warn_percent, "fail": self.db_fail_percent},
+            "thresholds": {"warn": db_warn_percent, "fail": db_fail_percent},
         }
         if not members or set(members) - healthy:
             return _result(
                 context, cluster_info, self.check_id, CheckStatus.FAIL, Severity.ERROR,
                 summary, details,
             )
-        if db_usage_percent is not None and db_usage_percent >= self.db_fail_percent:
+        if db_usage_percent is not None and db_usage_percent >= db_fail_percent:
             return _result(
                 context, cluster_info, self.check_id, CheckStatus.FAIL, Severity.WARNING,
                 summary, details,
@@ -290,7 +297,7 @@ class ClusterEtcdHealthCheck(BaseClusterCheck):
                 context, cluster_info, self.check_id, CheckStatus.WARN, Severity.WARNING,
                 summary, details,
             )
-        if db_usage_percent is not None and db_usage_percent >= self.db_warn_percent:
+        if db_usage_percent is not None and db_usage_percent >= db_warn_percent:
             return _result(
                 context, cluster_info, self.check_id, CheckStatus.WARN, Severity.WARNING,
                 summary, details,

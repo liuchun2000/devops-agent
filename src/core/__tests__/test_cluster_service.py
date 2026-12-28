@@ -80,6 +80,98 @@ def _node_collection_payload() -> dict:
                 "virtual": False,
             }
         ],
+        "node_plugins": {
+            "cni": {
+                "available": True,
+                "config_file": "/etc/cni/net.d/10-flannel.conflist",
+                "plugin": "flannel",
+                "cni_version": "0.3.1",
+                "pod_cidr": "10.244.0.0/16",
+                "binaries": {"flannel": True, "loopback": True, "portmap": True},
+            },
+            "cri": {
+                "available": True,
+                "runtime": "containerd",
+                "sandbox_image": "registry.k8s.io/pause:3.9",
+                "systemd_cgroup": True,
+                "socket_path": "/run/containerd/containerd.sock",
+                "config_file": "/etc/containerd/config.toml",
+            },
+            "kubelet": {
+                "available": True,
+                "config_file": "/var/lib/kubelet/config.yaml",
+                "cgroup_driver": "systemd",
+                "network_plugin": "cni",
+                "resolv_conf": "/run/systemd/resolve/resolv.conf",
+                "pause_image": "registry.k8s.io/pause:3.9",
+                "runtime_endpoint": "unix:///run/containerd/containerd.sock",
+            },
+        },
+        "gpu": {"present": False, "vendor": None, "devices": [], "driver_version": None},
+        "network_link": {
+            "interface": "eth0",
+            "available": True,
+            "speed_mbps": 10000,
+            "duplex": "full",
+            "link": True,
+            "supported_max_mbps": 10000,
+        },
+        "network_bandwidth": {
+            "interface": "eth0",
+            "available": True,
+            "interval_seconds": 1,
+            "rx_rate_mbps": 10,
+            "tx_rate_mbps": 5,
+            "link_speed_mbps": 10000,
+            "utilization_percent": 0.1,
+        },
+        "hardware": {
+            "inventory": {
+                "available": True,
+                "manufacturer": "Dell Inc.",
+                "product_name": "PowerEdge R750",
+                "bios_version": "1.2.3",
+                "memory_modules": 2,
+                "cpu_sockets": 1,
+            },
+            "storage_smart": {
+                "available": True,
+                "disks": [
+                    {
+                        "device": "/dev/sda",
+                        "health": "passed",
+                        "temperature_celsius": 35,
+                        "reallocated_sectors": 0,
+                        "media_errors": 0,
+                    }
+                ],
+            },
+            "memory_ecc": {
+                "available": True,
+                "corrected_total": 0,
+                "uncorrected_total": 0,
+            },
+            "cpu_mce": {
+                "available": True,
+                "corrected_errors": 0,
+                "dmesg_mce_events": 0,
+            },
+            "ipmi": {
+                "available": True,
+                "sensors_total": 4,
+                "abnormal_count": 0,
+                "abnormal_sensors": [],
+            },
+        },
+        "tools": {
+            "nvidia-smi": True,
+            "rocm-smi": False,
+            "ethtool": True,
+            "smartctl": True,
+            "ipmitool": True,
+            "dmidecode": True,
+            "lspci": True,
+        },
         "collection_errors": {},
     }
 
@@ -430,6 +522,54 @@ class ClusterServiceTestCase(unittest.TestCase):
         self.assertEqual(by_id["cluster.node_ready"]["suggested_fix"], "unknown")
         self.assertEqual(self.service.build_fix_plan(parse_check_results(payload)), [])
         self.assertGreaterEqual(run_mock.call_count, 1)
+
+    def test_invalid_thresholds_config_rejected(self) -> None:
+        config = K8sClusterConfig(
+            cluster_name="prod-main",
+            thresholds={"disk_usage_percent": {"warn": 90, "fail": 80}},
+        )
+        with self.assertRaises(ConfigurationError):
+            self.service.check_cluster(config)
+
+    def test_thresholds_and_pod_cidr_propagate_to_cluster_and_nodes(self) -> None:
+        info = _healthy_cluster()
+        info.nodes = [{"name": "node-1", "internal_ip": "10.0.0.2", "ready": True}]
+        config = K8sClusterConfig(
+            cluster_name="prod-main",
+            node_scope="all",
+            node_ssh_template={"user": "root", "port": 22, "password": "node-pass"},
+            thresholds={
+                "disk_usage_percent": {"warn": 20, "fail": 80},
+                "etcd_db_usage_percent": {"warn": 10, "fail": 95},
+            },
+        )
+        node_payload = _node_collection_payload()
+        node_payload["node_plugins"]["cni"]["pod_cidr"] = "10.245.0.0/16"
+        with patch.object(
+            self.service.cluster_detector, "detect", return_value=info
+        ), patch(
+            "src.core.service.build_executor",
+            return_value=FakeNodeExecutor(node_payload),
+        ):
+            payload = self.service.check_cluster(config)
+
+        cluster_results = {item["check_id"]: item for item in payload["results"]}
+        self.assertEqual(
+            cluster_results["cluster.etcd_health"]["details"]["thresholds"],
+            {"warn": 10.0, "fail": 95.0},
+        )
+        node_results = {
+            item["check_id"]: item
+            for item in payload["nodes"][0]["check"]["results"]
+        }
+        self.assertEqual(
+            node_results["resource.disk_usage"]["details"]["threshold"], 20.0
+        )
+        cni_result = node_results["k8s.cni_plugin_config"]
+        self.assertEqual(cni_result["status"], "warn")
+        self.assertEqual(cni_result["details"]["cluster_pod_cidr"], "10.244.0.0/16")
+        self.assertEqual(cni_result["details"]["pod_cidr_check"], "mismatch")
+        self.assertEqual(payload["summary"]["issue_nodes"], 1)
 
 
 if __name__ == "__main__":

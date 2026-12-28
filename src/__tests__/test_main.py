@@ -116,6 +116,51 @@ class MainFlowTestCase(unittest.TestCase):
             },
             "config_values": {},
             "vm_insights": {},
+            "node_plugins": {
+                "cni": {
+                    "available": True,
+                    "config_file": "/etc/cni/net.d/10-flannel.conflist",
+                    "plugin": "flannel",
+                    "cni_version": "0.3.1",
+                    "pod_cidr": "",
+                    "binaries": {"flannel": True, "loopback": True},
+                },
+                "cri": {
+                    "available": True,
+                    "runtime": "containerd",
+                    "sandbox_image": "registry.k8s.io/pause:3.9",
+                    "systemd_cgroup": True,
+                    "socket_path": "/run/containerd/containerd.sock",
+                    "config_file": "/etc/containerd/config.toml",
+                },
+                "kubelet": {
+                    "available": True,
+                    "config_file": "/var/lib/kubelet/config.yaml",
+                    "cgroup_driver": "systemd",
+                    "network_plugin": "cni",
+                    "resolv_conf": "",
+                    "pause_image": "registry.k8s.io/pause:3.9",
+                    "runtime_endpoint": "unix:///run/containerd/containerd.sock",
+                },
+            },
+            "gpu": {"present": False, "vendor": None, "devices": [], "driver_version": None},
+            "network_link": {
+                "interface": "eth0",
+                "available": True,
+                "speed_mbps": 10000,
+                "duplex": "full",
+                "link": True,
+                "supported_max_mbps": 10000,
+            },
+            "network_bandwidth": {
+                "interface": "eth0",
+                "available": True,
+                "interval_seconds": 1,
+                "rx_rate_mbps": 1,
+                "tx_rate_mbps": 2,
+                "link_speed_mbps": 10000,
+                "utilization_percent": 0.1,
+            },
             "collection_errors": {},
         }
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -138,13 +183,28 @@ class MainFlowTestCase(unittest.TestCase):
 
             self.assertEqual(payload["target_role"], "k8s-node")
             self.assertEqual(payload["environment_type"], "vm")
-            self.assertEqual(len(payload["results"]), 10)
+            # k8s-node 且在 VM 上：基础 10 + k8s 网络参数 3 + 节点插件 4，不含硬件巡检 5 条
+            self.assertEqual(len(payload["results"]), 17)
             self.assertTrue(
                 all(item["environment_type"] == "vm" for item in payload["results"])
             )
             logs = list((workspace / "oplog").glob("modify-check-*.log"))
             self.assertEqual(len(logs), 1)
             self.assertEqual(json.loads(logs[0].read_text())["target_role"], "k8s-node")
+
+    def test_check_parser_accepts_thresholds_file(self) -> None:
+        args = build_parser().parse_args(
+            [
+                "check",
+                "--mode",
+                "local",
+                "--thresholds-file",
+                "thresholds.json",
+                "--output",
+                "/tmp/devops-agent-check.json",
+            ]
+        )
+        self.assertEqual(args.thresholds_file, "thresholds.json")
 
     def test_check_k8s_parser_and_example_config(self) -> None:
         args = build_parser().parse_args(

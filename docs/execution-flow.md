@@ -2,9 +2,9 @@
 
 ## check
 
-1. 解析目标与连接配置。
-2. 采集系统基础信息，单项采集失败记入 `collection_errors` 而不中断。
-3. 按显式指定的 `target_role` 装配并执行规则集，`environment_type` 统一使用探测事实。
+1. 解析目标与连接配置；可选 `--thresholds-file` 合并到默认阈值并注入执行上下文。
+2. 采集系统基础信息（含分区、GPU、网卡链路/吞吐、节点插件、物理机硬件与工具存在性），单项采集失败记入 `collection_errors` 而不中断。
+3. 按显式指定的 `target_role` 与探测到的 `environment_type` 装配并执行规则集：VM 时不装配硬件巡检；`k8s-node` 追加节点插件协同规则。`environment_type` 统一使用探测事实。
 4. 输出 JSON 结果，顶层附带 `target_role` 与 `environment_type`。
 5. 记录巡检日志。
 
@@ -12,9 +12,9 @@
 
 1. 读取 `third-depend/` 下的集群配置，解析入口模式（`master_ssh` / `direct_api` / `auto`）。
 2. 执行集群控制面事实采集，8 个采集组按段返回；单项失败记入 `collection_errors`，不中断。
-3. 装配并执行 9 条集群级只读规则，输出 `scope=k8s-cluster` 的结果 JSON 与操作日志。
+3. 解析 `thresholds` 与 `tool_whitelist` 并注入执行上下文；装配并执行 9 条集群级只读规则，输出 `scope=k8s-cluster` 的结果 JSON 与操作日志。
 4. `node_scope=none` 时跳过节点层；`all` 从集群节点列表枚举全部节点，`explicit` 按 `explicit_nodes` 匹配名称或 IP（API 不可达时按显式值独立执行），节点数超过 `max_nodes` 时拒绝执行。
-5. 逐节点按例外连接配置（`node_credential_exceptions`）优先、否则 `node_ssh_template` 构造 SSH 目标，复用单机 `check()` 与 `k8s-node` 规则集；节点失败在 `nodes[].error` 与 `node_collection_errors` 记录脱敏后的错误，`check` 为 `null`，继续处理其他节点。
+5. 逐节点按例外连接配置（`node_credential_exceptions`）优先、否则 `node_ssh_template` 构造 SSH 目标，复用单机 `check()` 与 `k8s-node` 规则集，并注入相同阈值、工具确认状态与控制面 `pod_cidr`；节点失败在 `nodes[].error` 与 `node_collection_errors` 记录脱敏后的错误，`check` 为 `null`，继续处理其他节点。
 6. 汇总 `summary`（`total_nodes`、`checked_nodes`、`unreachable_nodes`、`issue_nodes`），节点结果挂在 `nodes[].check.results`；通道 A 与通道 B 结论互相独立。
 
 ## plan-fix

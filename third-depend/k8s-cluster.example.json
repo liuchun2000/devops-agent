@@ -21,6 +21,21 @@
   "node_credential_exceptions": {
     "node-special": "node-special.connection.json"
   },
+  "thresholds": {
+    "disk_usage_percent": {"warn": 80, "fail": 90},
+    "bandwidth_usage_percent": {"warn": 80, "fail": 90},
+    "gpu_temperature_celsius": {"warn": 80, "fail": 90},
+    "gpu_memory_usage_percent": {"warn": 90, "fail": 95},
+    "etcd_db_usage_percent": {"warn": 80, "fail": 90},
+    "hdd_temperature_celsius": {"warn": 45, "fail": 55}
+  },
+  "tool_whitelist": {
+    "nvidia-smi": false,
+    "ethtool": false,
+    "smartctl": false,
+    "ipmitool": false,
+    "dmidecode": false
+  },
   "max_nodes": 50,
   "api_timeout": 15,
   "node_timeout": 30

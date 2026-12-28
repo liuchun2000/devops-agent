@@ -6,6 +6,7 @@ from pathlib import Path
 from src.checks.physical.basic_checks import (
     CPUUsageCheck,
     DefaultInterfaceCheck,
+    DiskUsageCheck,
     PartitionUsageCheck,
     SysctlValueCheck,
 )
@@ -181,6 +182,31 @@ class BasicChecksTestCase(unittest.TestCase):
         self.assertEqual(empty_result.status, CheckStatus.ERROR)
         self.assertEqual(
             empty_result.details["collection_error"], "partitions_unavailable"
+        )
+
+    def test_disk_threshold_override_applies_to_disk_and_partitions(self) -> None:
+        self.context.thresholds = {"disk_usage_percent": {"warn": 20.0, "fail": 25.0}}
+        self.system_info.disk_usage_percent = 22.0
+        disk_result = DiskUsageCheck().run(self.context, self.system_info)
+        self.assertEqual(disk_result.status, CheckStatus.FAIL)
+        self.assertEqual(disk_result.details["threshold"], 20.0)
+
+        self.system_info.partitions = [
+            {
+                "mountpoint": "/data",
+                "device": "/dev/sda2",
+                "fstype": "xfs",
+                "used_percent": 22,
+                "inode_used_percent": 5,
+                "disk_type": "ssd",
+                "virtual": False,
+            }
+        ]
+        partition_result = PartitionUsageCheck().run(self.context, self.system_info)
+        self.assertEqual(partition_result.status, CheckStatus.WARN)
+        self.assertEqual(
+            partition_result.details["threshold"],
+            {"warn": 20.0, "fail": 25.0, "inode_warn": 20.0},
         )
 
 

@@ -70,6 +70,69 @@ class SystemDetectorTestCase(unittest.TestCase):
             self.assertEqual(info.os_type, "Linux")
             self.assertEqual(classify_environment(info), "vm")
 
+    def test_detect_parses_stage_three_facts_and_tolerates_missing_fields(self) -> None:
+        minimal = {
+            "hostname": "node-1",
+            "os_type": "Linux",
+            "os_version": "Ubuntu 22.04",
+            "kernel_version": "5.15.0",
+            "virtualization_type": "physical",
+            "target_role": "k8s-node",
+            "cpu_usage_percent": 10,
+            "memory_usage_percent": 20,
+            "disk_usage_percent": 30,
+            "network_default_interface": "eth0",
+            "network_rx_bytes": 1,
+            "network_tx_bytes": 2,
+            "sysctl": {},
+            "config_values": {},
+            "vm_insights": {},
+            "collection_errors": {},
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            detector = SystemDetector(DEFAULT_COLLECTION_SCRIPT)
+            context = ExecutionContext(
+                target=TargetConfig(mode=ExecutionMode.LOCAL), workspace=Path(temp_dir)
+            )
+            legacy = detector.detect(context, FakeExecutor(minimal))
+            self.assertEqual(legacy.node_plugins, {})
+            self.assertEqual(legacy.gpu, {})
+            self.assertEqual(legacy.network_link, {})
+            self.assertEqual(legacy.network_bandwidth, {})
+            self.assertEqual(legacy.hardware, {})
+            self.assertEqual(legacy.tools, {})
+            self.assertEqual(legacy.collection_errors, {})
+
+            extended = dict(minimal)
+            extended.update(
+                {
+                    "node_plugins": {
+                        "cni": {"plugin": "flannel"},
+                        "cri": {"runtime": "containerd"},
+                        "kubelet": {"cgroup_driver": "systemd"},
+                    },
+                    "gpu": {"present": True, "devices": [{"index": 0}]},
+                    "network_link": {"interface": "eth0", "available": True},
+                    "network_bandwidth": {"interface": "eth0", "utilization_percent": 10.0},
+                    "hardware": {"inventory": {"available": True}},
+                    "tools": {"smartctl": False, "ethtool": True},
+                }
+            )
+            info = detector.detect(context, FakeExecutor(extended))
+            self.assertEqual(info.node_plugins["cni"]["plugin"], "flannel")
+            self.assertTrue(info.gpu["present"])
+            self.assertEqual(info.network_link["interface"], "eth0")
+            self.assertEqual(info.network_bandwidth["utilization_percent"], 10.0)
+            self.assertTrue(info.hardware["inventory"]["available"])
+            self.assertEqual(info.tools, {"smartctl": False, "ethtool": True})
+            self.assertEqual(info.collection_errors, {})
+
+            invalid = dict(minimal)
+            invalid["gpu"] = ["not-a-dict"]
+            invalid_info = detector.detect(context, FakeExecutor(invalid))
+            self.assertEqual(invalid_info.gpu, {})
+            self.assertEqual(invalid_info.collection_errors.get("gpu"), "invalid_value")
+
     def test_build_remote_collection_command(self) -> None:
         command = build_remote_collection_command(TargetRole.K8S_NODE)
         self.assertIn("bash <<\"__DEVOPS_AGENT_REMOTE__\"", command)

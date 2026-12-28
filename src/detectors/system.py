@@ -44,6 +44,12 @@ class SystemDetector:
         config_values = _dict_field(payload, "config_values", errors)
         os_profile = _build_os_profile(payload, config_values, errors)
         partitions = _list_field(payload, "partitions", errors)
+        node_plugins = _optional_dict_field(payload, "node_plugins", errors)
+        gpu = _optional_dict_field(payload, "gpu", errors)
+        network_link = _optional_dict_field(payload, "network_link", errors)
+        network_bandwidth = _optional_dict_field(payload, "network_bandwidth", errors)
+        hardware = _optional_dict_field(payload, "hardware", errors)
+        tools = _optional_dict_field(payload, "tools", errors)
         role_value = payload.get("target_role")
         if role_value not in {role.value for role in TargetRole}:
             errors.setdefault("target_role", "invalid_target_role")
@@ -81,6 +87,12 @@ class SystemDetector:
             vm_insights=_dict_field(payload, "vm_insights", errors),
             os_profile=os_profile,
             partitions=partitions,
+            node_plugins=node_plugins,
+            gpu=gpu,
+            network_link=network_link,
+            network_bandwidth=network_bandwidth,
+            hardware=hardware,
+            tools={key: bool(value) for key, value in tools.items()},
             collection_errors=errors,
         )
 
@@ -164,6 +176,19 @@ def _dict_field(
         return value
     if errors is not None:
         errors.setdefault(key, "invalid_value")
+    return {}
+
+
+def _optional_dict_field(
+    payload: dict[str, object], key: str, errors: dict[str, str]
+) -> dict[str, Any]:
+    """阶段 3 追加字段：缺字段按空处理以兼容旧输出，类型错误才记录采集错误。"""
+    value = payload.get(key)
+    if value is None:
+        return {}
+    if isinstance(value, dict):
+        return value
+    errors.setdefault(key, "invalid_value")
     return {}
 
 

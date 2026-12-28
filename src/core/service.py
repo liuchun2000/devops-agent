@@ -8,6 +8,7 @@ from src.checks.k8s_cluster.cluster_checks import (
     run_cluster_checks,
 )
 from src.checks.runner import build_checks_for_role, run_checks
+from src.checks.thresholds import resolve_thresholds
 from src.core.exceptions import (
     ConfigurationError,
     DevOpsAgentError,
@@ -58,7 +59,9 @@ class AgentService:
         executor = build_executor(context)
         system_info = self.system_detector.detect(context, executor)
         environment_type = classify_environment(system_info)
-        checks = build_checks_for_role(context.target.role)
+        checks = build_checks_for_role(
+            context.target.role, environment_type=environment_type
+        )
         results = run_checks(checks, context, system_info)
         payload = {
             "target": context.target.host,
@@ -81,15 +84,18 @@ class AgentService:
 
     def check_cluster(self, config: K8sClusterConfig) -> dict[str, Any]:
         """通道 A 控制面只读巡检，按 node_scope 枚举并汇总通道 B 节点检查。"""
+        thresholds = resolve_thresholds(config.thresholds)
         cluster_info = self.cluster_detector.detect(config)
         context = ExecutionContext(
             target=config.master
             or TargetConfig(mode=ExecutionMode.LOCAL, role=TargetRole.K8S_NODE),
             workspace=self.workspace,
+            thresholds=thresholds,
+            tool_whitelist=dict(config.tool_whitelist),
         )
         results = run_cluster_checks(build_cluster_checks(), context, cluster_info)
         node_entries, node_collection_errors, node_summary = self._run_node_checks(
-            config, cluster_info
+            config, cluster_info, thresholds
         )
         payload = {
             "cluster": config.cluster_name,
@@ -139,10 +145,15 @@ class AgentService:
         return payload
 
     def _run_node_checks(
-        self, config: K8sClusterConfig, cluster_info: ClusterInfo
+        self,
+        config: K8sClusterConfig,
+        cluster_info: ClusterInfo,
+        thresholds: dict[str, dict[str, float]],
     ) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, int]]:
         """逐节点复用单机巡检，单节点失败记录错误并继续处理其它节点。"""
         selected = select_nodes(config, cluster_info)
+        pod_cidr = cluster_info.networking.get("pod_cidr")
+        cluster_facts = {"pod_cidr": pod_cidr} if pod_cidr else {}
         entries: list[dict[str, Any]] = []
         errors: dict[str, str] = {}
         checked_nodes = 0
@@ -164,7 +175,13 @@ class AgentService:
                     config, name, node["internal_ip"], self.connection_store
                 )
                 node_payload = self.check(
-                    ExecutionContext(target=target, workspace=self.workspace)
+                    ExecutionContext(
+                        target=target,
+                        workspace=self.workspace,
+                        thresholds=thresholds,
+                        tool_whitelist=dict(config.tool_whitelist),
+                        cluster_facts=dict(cluster_facts),
+                    )
                 )
             except DevOpsAgentError as exc:
                 code = _node_error_code(exc)

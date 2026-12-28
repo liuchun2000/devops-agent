@@ -8,7 +8,7 @@ V1 采用统一执行框架，分为以下层次：
 - `src/core/`：领域模型、异常、主服务编排；`node_targets.py` 负责通道 B 节点枚举与凭证模板/例外解析
 - `src/executors/`：本地执行与 SSH/跳板执行抽象，SSH 默认走密码认证
 - `src/detectors/`：系统识别与环境采集；`os_profile.py` 将 `/etc/os-release` 归一化为 OS 画像，`k8s_cluster.py` 采集集群控制面事实
-- `src/checks/`：规则定义与规则执行（`k8s_cluster/` 为集群级只读规则）
+- `src/checks/`：规则定义与规则执行（`k8s_cluster/` 为集群级只读规则，`k8s_node/` 为节点插件协同规则）；`thresholds.py` 统一默认阈值与覆盖值解析，`tool_whitelist.py` 汇总缺失工具与确认状态；`physical/extended_checks.py` 与 `physical/hardware_checks.py` 承载 GPU/带宽与硬件巡检只读规则
 - `src/remediations/`：修复动作定义
 - `src/storage/`：日志、经验、连接、模型配置读写
 - `src/shell/`：可复用 shell 采集脚本，`collect_system_info.sh` 是 local 与 SSH 模式共用的唯一采集逻辑来源；`collect_k8s_cluster.sh` 用于集群控制面采集
@@ -37,3 +37,5 @@ V1 采用统一执行框架，分为以下层次：
 - K8s 集群巡检分两层：通道 A 为单 master 或直连 API 的 9 条集群级只读规则；通道 B 在 `node_scope=all/explicit` 时从集群节点列表枚举节点，按 `node_ssh_template` + `node_credential_exceptions` 构造 SSH 目标并复用单机 `check()` 与 `k8s-node` 规则集，不可达节点降级记录不影响其他节点与集群级结论。
 - 集群结果由 `parse_cluster_check_results()` 聚合 `results` 与 `nodes[].check.results`，节点级修复计划保留节点 IP 作为 `target`；`plan-fix` 按 `scope=k8s-cluster` 自动分发。
 - 主机侧增强：`resource.partition_usage` 逐非虚拟分区判定使用率与 inode（不改动 `resource.disk_usage` 既有语义）；`os_profile` 仅用于命令回退与后续包管理器适配，规则阈值与判定逻辑保持 OS 无关。
+- 阈值统一从 `ExecutionContext.thresholds` 读取（`check` 由 `--thresholds-file` 注入，`check-k8s` 由集群配置 `thresholds` 注入），规则 `details.thresholds` 输出实际生效值；`tool_whitelist` 仅输出缺失工具与确认状态，不执行安装。
+- 节点插件协同规则（CNI/CRI/kubelet）在 `k8s-node` 角色追加装配；`ExecutionContext.cluster_facts` 传递控制面 `pod_cidr` 供 CNI 规则比对，单机执行时该部分标记 `unknown`。GPU/带宽规则对所有角色生效，硬件巡检规则仅在物理事实下装配（`build_checks_for_role` 按角色与探测到的 `environment_type` 过滤）。

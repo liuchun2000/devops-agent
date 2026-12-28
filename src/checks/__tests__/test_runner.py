@@ -40,13 +40,32 @@ class RunnerTestCase(unittest.TestCase):
     def test_role_selects_checks(self) -> None:
         physical_ids = {check.check_id for check in build_checks_for_role(TargetRole.PHYSICAL)}
         vm_ids = {check.check_id for check in build_checks_for_role(TargetRole.VM)}
-        self.assertEqual(len(physical_ids), 7)
-        self.assertEqual(len(vm_ids), 7)
+        self.assertEqual(len(physical_ids), 15)
+        self.assertEqual(len(vm_ids), 10)
         self.assertIn("resource.partition_usage", physical_ids)
+        self.assertIn("resource.gpu_health", physical_ids)
+        self.assertIn("resource.network_link", physical_ids)
+        self.assertIn("resource.bandwidth_usage", physical_ids)
+        self.assertIn("hardware.smart", physical_ids)
+        self.assertNotIn("hardware.smart", vm_ids)
         k8s_ids = {check.check_id for check in build_checks_for_role(TargetRole.K8S_NODE)}
-        self.assertEqual(len(k8s_ids), 10)
+        self.assertEqual(len(k8s_ids), 22)
         self.assertIn("k8s.bridge_nf_call_iptables", k8s_ids)
         self.assertIn("k8s.conntrack_tcp_be_liberal", k8s_ids)
+        self.assertIn("k8s.cni_plugin_config", k8s_ids)
+        self.assertIn("k8s.cri_systemd_cgroup", k8s_ids)
+        self.assertIn("k8s.cri_sandbox_image", k8s_ids)
+        self.assertIn("k8s.kubelet_runtime_socket", k8s_ids)
+
+    def test_vm_detected_environment_filters_hardware_checks(self) -> None:
+        vm_filtered = {
+            check.check_id
+            for check in build_checks_for_role(TargetRole.K8S_NODE, environment_type="vm")
+        }
+        self.assertEqual(len(vm_filtered), 17)
+        self.assertNotIn("hardware.inventory", vm_filtered)
+        self.assertIn("resource.gpu_health", vm_filtered)
+        self.assertIn("k8s.cni_plugin_config", vm_filtered)
 
     def test_run_checks_keeps_detected_environment_type_on_error(self) -> None:
         self.system_info.virtualization_type = "kvm"

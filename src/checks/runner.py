@@ -14,11 +14,18 @@ from src.core.models import (
 from src.detectors.system import classify_environment
 
 
-def build_checks_for_role(role: TargetRole) -> list[BaseCheck]:
-    """按用户显式指定的目标角色装配规则，复用基础规则并保留角色差异。"""
+def build_checks_for_role(
+    role: TargetRole, environment_type: str | None = None
+) -> list[BaseCheck]:
+    """按用户显式指定的目标角色装配规则，复用基础规则并保留角色差异。
+
+    硬件巡检只适用于物理事实：VM 角色始终不装配；physical/k8s-node 角色若运行时
+    探测结果是 vm，也会由本函数过滤掉，避免把物理机指标套到虚拟机上。
+    """
+    include_hardware = role != TargetRole.VM and environment_type != "vm"
     if role == TargetRole.K8S_NODE:
-        return build_k8s_node_checks()
-    return build_physical_checks()
+        return build_k8s_node_checks(include_hardware=include_hardware)
+    return build_physical_checks(include_hardware=include_hardware)
 
 
 def run_checks(

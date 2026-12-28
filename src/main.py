@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+from src.checks.thresholds import resolve_thresholds
 from src.core.models import ExecutionContext, ExecutionMode, TargetConfig, TargetRole
 from src.core.service import (
     AgentService,
@@ -27,6 +28,10 @@ def build_parser() -> argparse.ArgumentParser:
     check_parser.add_argument("--connection-file")
     check_parser.add_argument(
         "--target-role", choices=["physical", "vm", "k8s-node"], default="physical"
+    )
+    check_parser.add_argument(
+        "--thresholds-file",
+        help="阈值配置 JSON 文件，结构与集群配置 thresholds 一致；缺省使用默认阈值",
     )
     check_parser.add_argument("--output", required=True)
 
@@ -79,7 +84,16 @@ def main() -> None:
     service = AgentService(workspace)
 
     if args.command == "check":
-        context = ExecutionContext(target=build_target_config(args, workspace), workspace=workspace)
+        thresholds = (
+            resolve_thresholds(load_json_file(Path(args.thresholds_file)))
+            if args.thresholds_file
+            else {}
+        )
+        context = ExecutionContext(
+            target=build_target_config(args, workspace),
+            workspace=workspace,
+            thresholds=thresholds,
+        )
         payload = service.check(context)
         dump_json_file(Path(args.output), payload)
         print(json.dumps(sanitize_payload(payload), ensure_ascii=False, indent=2))

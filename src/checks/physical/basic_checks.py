@@ -3,6 +3,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from src.checks.base import BaseCheck
+from src.checks.physical.extended_checks import build_extended_checks
+from src.checks.physical.hardware_checks import build_hardware_checks
+from src.checks.physical.helpers import (
+    collection_error as _collection_error,
+    environment_type as _environment_type,
+    summary_with_effect as _summary_with_effect,
+)
+from src.checks.thresholds import threshold_value
+from src.checks.k8s_node.node_plugin_checks import build_node_plugin_checks
 from src.core.models import (
     CheckResult,
     CheckStatus,
@@ -12,22 +21,6 @@ from src.core.models import (
     SuggestedFixStatus,
     SystemInfo,
 )
-from src.detectors.system import classify_environment
-
-
-def _environment_type(system_info: SystemInfo) -> str:
-    return classify_environment(system_info)
-
-
-def _collection_error(system_info: SystemInfo, key: str) -> str | None:
-    return system_info.collection_errors.get(key)
-
-
-def _summary_with_effect(base: str, effect: str, reason: str | None = None) -> str:
-    summary = f"{base}，作用：{effect}"
-    if reason:
-        summary = f"{summary}；建议修改原因：{reason}"
-    return summary
 
 
 def _threshold_result(value: float, threshold: float) -> tuple[CheckStatus, Severity]:
@@ -109,6 +102,9 @@ class DiskUsageCheck(BaseCheck):
     threshold: float = 85.0
 
     def run(self, context: ExecutionContext, system_info: SystemInfo) -> CheckResult:
+        threshold = threshold_value(
+            context, "disk_usage_percent", "warn", self.threshold
+        )
         return _resource_result(
             context,
             system_info,
@@ -117,7 +113,7 @@ class DiskUsageCheck(BaseCheck):
             "识别磁盘空间是否紧张，避免写入失败或系统异常",
             "disk_usage_percent",
             system_info.disk_usage_percent,
-            self.threshold,
+            threshold,
         )
 
 
@@ -132,14 +128,23 @@ class PartitionUsageCheck(BaseCheck):
 
     def run(self, context: ExecutionContext, system_info: SystemInfo) -> CheckResult:
         error = _collection_error(system_info, "partitions")
+        warn_threshold = threshold_value(
+            context, "disk_usage_percent", "warn", self.warn_threshold
+        )
+        fail_threshold = threshold_value(
+            context, "disk_usage_percent", "fail", self.fail_threshold
+        )
+        inode_warn_threshold = threshold_value(
+            context, "disk_usage_percent", "warn", self.inode_warn_threshold
+        )
         real_partitions = [
             item for item in system_info.partitions if not item.get("virtual")
         ]
         details: dict[str, object] = {
             "threshold": {
-                "warn": self.warn_threshold,
-                "fail": self.fail_threshold,
-                "inode_warn": self.inode_warn_threshold,
+                "warn": warn_threshold,
+                "fail": fail_threshold,
+                "inode_warn": inode_warn_threshold,
             },
             "partitions": real_partitions,
             "abnormal_partitions": [],
@@ -166,9 +171,9 @@ class PartitionUsageCheck(BaseCheck):
             used = _partition_percent(partition, "used_percent")
             inode_used = _partition_percent(partition, "inode_used_percent")
             status = CheckStatus.PASS
-            if used >= self.fail_threshold:
+            if used >= fail_threshold:
                 status = CheckStatus.FAIL
-            elif used >= self.warn_threshold or inode_used >= self.inode_warn_threshold:
+            elif used >= warn_threshold or inode_used >= inode_warn_threshold:
                 status = CheckStatus.WARN
             if status != CheckStatus.PASS:
                 abnormal.append({**partition, "status": status.value})
@@ -308,8 +313,9 @@ class SysctlValueCheck(BaseCheck):
         )
 
 
-def build_physical_checks() -> list[BaseCheck]:
-    return [
+def build_physical_checks(include_hardware: bool = True) -> list[BaseCheck]:
+    """基础主机规则；硬件巡检仅在物理事实场景装配，由调用方按环境过滤。"""
+    checks: list[BaseCheck] = [
         CPUUsageCheck(),
         MemoryUsageCheck(),
         DiskUsageCheck(),
@@ -330,11 +336,15 @@ def build_physical_checks() -> list[BaseCheck]:
             impact="关闭后可能影响依赖路由转发的节点行为",
         ),
     ]
+    checks.extend(build_extended_checks())
+    if include_hardware:
+        checks.extend(build_hardware_checks())
+    return checks
 
 
-def build_k8s_node_checks() -> list[BaseCheck]:
-    """k8s-node 角色在基础规则之上补充最小必需的网络参数判定。"""
-    return build_physical_checks() + [
+def build_k8s_node_checks(include_hardware: bool = True) -> list[BaseCheck]:
+    """k8s-node 角色在基础规则之上补充最小必需的网络参数与节点插件协同规则。"""
+    return build_physical_checks(include_hardware=include_hardware) + [
         SysctlValueCheck(
             check_id="k8s.bridge_nf_call_iptables",
             setting_key="net.bridge.bridge-nf-call-iptables",
@@ -356,4 +366,4 @@ def build_k8s_node_checks() -> list[BaseCheck]:
             description="检查 conntrack 是否放行乱序 TCP 包",
             impact="减少高负载下乱序包被 conntrack 拦截的风险",
         ),
-    ]
+    ] + build_node_plugin_checks()
