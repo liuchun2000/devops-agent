@@ -17,17 +17,21 @@ from src.core.models import (
 )
 from src.detectors.system import SystemDetector, classify_environment
 from src.executors.factory import build_executor
+from src.remediations.command_policy import CommandPolicy
 from src.remediations.fixes import build_fix_plan_item
 from src.storage.experience_store import ExperienceStore
 from src.storage.log_store import OperationLogStore
 
 
 class AgentService:
-    def __init__(self, workspace: Path) -> None:
+    def __init__(
+        self, workspace: Path, command_policy: CommandPolicy | None = None
+    ) -> None:
         self.workspace = workspace
         self.log_store = OperationLogStore(workspace / "oplog")
         self.experience_store = ExperienceStore(workspace / "experience")
         self.system_detector = SystemDetector(workspace / "src/shell/collect_system_info.sh")
+        self.command_policy = command_policy or CommandPolicy()
 
     def check(self, context: ExecutionContext) -> dict[str, Any]:
         executor = build_executor(context)
@@ -67,6 +71,13 @@ class AgentService:
     ) -> list[FixExecutionResult]:
         if not confirm:
             raise FixPlanError("apply-fix 需要显式确认 --confirm")
+        # 执行前先校验整份计划，避免黑名单项在部分修复已落地后才被发现。
+        for item in fix_plan_items:
+            decision = self.command_policy.check(item.command)
+            if not decision.allowed:
+                raise FixPlanError(
+                    f"修复命令被策略禁止: {item.fix_id}（{decision.rule_id}: {decision.reason}）"
+                )
         executor = build_executor(context)
         executed: list[FixExecutionResult] = []
         for item in fix_plan_items:
