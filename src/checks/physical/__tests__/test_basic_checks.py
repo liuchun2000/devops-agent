@@ -6,6 +6,7 @@ from pathlib import Path
 from src.checks.physical.basic_checks import (
     CPUUsageCheck,
     DefaultInterfaceCheck,
+    PartitionUsageCheck,
     SysctlValueCheck,
 )
 from src.core.models import (
@@ -93,6 +94,94 @@ class BasicChecksTestCase(unittest.TestCase):
         self.system_info.target_role = "k8s-node"
         result = CPUUsageCheck().run(self.context, self.system_info)
         self.assertEqual(result.environment_type, "vm")
+
+    def test_partition_usage_pass_when_all_partitions_healthy(self) -> None:
+        self.system_info.partitions = [
+            {
+                "mountpoint": "/",
+                "device": "/dev/sda1",
+                "fstype": "ext4",
+                "used_percent": 30,
+                "inode_used_percent": 10,
+                "disk_type": "ssd",
+                "virtual": False,
+            },
+            {
+                "mountpoint": "/run",
+                "device": "tmpfs",
+                "fstype": "tmpfs",
+                "used_percent": 99,
+                "inode_used_percent": 99,
+                "disk_type": "unknown",
+                "virtual": True,
+            },
+        ]
+        result = PartitionUsageCheck().run(self.context, self.system_info)
+        self.assertEqual(result.status, CheckStatus.PASS)
+        self.assertEqual(result.suggested_fix, SuggestedFixStatus.FALSE)
+        self.assertFalse(result.can_auto_fix)
+        self.assertEqual(result.details["abnormal_partitions"], [])
+        self.assertEqual(len(result.details["partitions"]), 1)
+
+    def test_partition_usage_warn_and_fail_thresholds(self) -> None:
+        self.system_info.partitions = [
+            {
+                "mountpoint": "/",
+                "device": "/dev/sda1",
+                "fstype": "ext4",
+                "used_percent": 30,
+                "inode_used_percent": 87,
+                "disk_type": "ssd",
+                "virtual": False,
+            },
+            {
+                "mountpoint": "/data",
+                "device": "/dev/sda2",
+                "fstype": "xfs",
+                "used_percent": 88,
+                "inode_used_percent": 10,
+                "disk_type": "ssd",
+                "virtual": False,
+            },
+            {
+                "mountpoint": "/var/lib",
+                "device": "/dev/sdb1",
+                "fstype": "xfs",
+                "used_percent": 92,
+                "inode_used_percent": 10,
+                "disk_type": "hdd",
+                "virtual": False,
+            },
+        ]
+        result = PartitionUsageCheck().run(self.context, self.system_info)
+        self.assertEqual(result.status, CheckStatus.FAIL)
+        self.assertEqual(result.suggested_fix, SuggestedFixStatus.FALSE)
+        statuses = {
+            item["mountpoint"]: item["status"]
+            for item in result.details["abnormal_partitions"]
+        }
+        self.assertEqual(statuses, {"/": "warn", "/data": "warn", "/var/lib": "fail"})
+        self.assertEqual(
+            result.details["threshold"],
+            {"warn": 85.0, "fail": 90.0, "inode_warn": 85.0},
+        )
+
+    def test_partition_usage_collection_error_returns_unknown(self) -> None:
+        self.system_info.collection_errors = {"partitions": "df_or_awk_unavailable"}
+        result = PartitionUsageCheck().run(self.context, self.system_info)
+        self.assertEqual(result.status, CheckStatus.ERROR)
+        self.assertEqual(result.suggested_fix, SuggestedFixStatus.UNKNOWN)
+        self.assertEqual(
+            result.details["collection_error"], "df_or_awk_unavailable"
+        )
+
+        self.system_info.collection_errors = {}
+        self.system_info.partitions = []
+        empty_result = PartitionUsageCheck().run(self.context, self.system_info)
+        self.assertEqual(empty_result.status, CheckStatus.ERROR)
+        self.assertEqual(
+            empty_result.details["collection_error"], "partitions_unavailable"
+        )
 
 
 if __name__ == "__main__":

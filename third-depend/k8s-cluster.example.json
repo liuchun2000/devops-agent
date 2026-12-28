@@ -12,5 +12,16 @@
     "role": "k8s-node"
   },
   "node_scope": "none",
-  "api_timeout": 15
+  "explicit_nodes": [],
+  "node_ssh_template": {
+    "user": "<ssh-user>",
+    "port": 22,
+    "password_ref": "env:K8S_NODE_PASSWORD"
+  },
+  "node_credential_exceptions": {
+    "node-special": "node-special.connection.json"
+  },
+  "max_nodes": 50,
+  "api_timeout": 15,
+  "node_timeout": 30
 }

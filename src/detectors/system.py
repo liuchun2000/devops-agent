@@ -7,6 +7,7 @@ from typing import Any, Callable
 
 from src.core.exceptions import ConfigurationError, ExecutionError, UnsupportedOSError
 from src.core.models import ExecutionContext, ExecutionMode, SystemInfo, TargetRole
+from src.detectors.os_profile import normalize_os_profile
 from src.executors.base import BaseExecutor
 
 DEFAULT_COLLECTION_SCRIPT = (
@@ -40,6 +41,9 @@ class SystemDetector:
             raise UnsupportedOSError(f"暂不支持的操作系统: {os_type}")
 
         errors = _dict_field(payload, "collection_errors", {})
+        config_values = _dict_field(payload, "config_values", errors)
+        os_profile = _build_os_profile(payload, config_values, errors)
+        partitions = _list_field(payload, "partitions", errors)
         role_value = payload.get("target_role")
         if role_value not in {role.value for role in TargetRole}:
             errors.setdefault("target_role", "invalid_target_role")
@@ -73,8 +77,10 @@ class SystemDetector:
                 payload, "network_tx_bytes", int, 0, errors
             ),
             sysctl=_dict_field(payload, "sysctl", errors),
-            config_values=_dict_field(payload, "config_values", errors),
+            config_values=config_values,
             vm_insights=_dict_field(payload, "vm_insights", errors),
+            os_profile=os_profile,
+            partitions=partitions,
             collection_errors=errors,
         )
 
@@ -159,6 +165,41 @@ def _dict_field(
     if errors is not None:
         errors.setdefault(key, "invalid_value")
     return {}
+
+
+def _build_os_profile(
+    payload: dict[str, object],
+    config_values: dict[str, Any],
+    errors: dict[str, str],
+) -> dict[str, Any]:
+    raw_profile = payload.get("os_profile")
+    if isinstance(raw_profile, dict) and raw_profile:
+        if raw_profile.get("supported") is False:
+            errors.setdefault("os_profile", "unsupported_os")
+        return raw_profile
+    if "os_release_id" not in config_values and "os_release_version_id" not in config_values:
+        return {}
+    profile = normalize_os_profile(
+        {
+            "ID": str(config_values.get("os_release_id") or ""),
+            "VERSION_ID": str(config_values.get("os_release_version_id") or ""),
+            "ID_LIKE": str(config_values.get("os_release_id_like") or ""),
+        }
+    )
+    if not profile["supported"]:
+        errors.setdefault("os_profile", "unsupported_os")
+    return profile
+
+
+def _list_field(
+    payload: dict[str, object], key: str, errors: dict[str, str]
+) -> list[dict[str, Any]]:
+    value = payload.get(key)
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, dict)]
+    if value is not None:
+        errors.setdefault(key, "invalid_value")
+    return []
 
 
 def classify_environment(system_info: SystemInfo) -> str:

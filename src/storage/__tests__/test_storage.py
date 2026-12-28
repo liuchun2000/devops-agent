@@ -78,13 +78,24 @@ class StorageTestCase(unittest.TestCase):
                             "user": "ops",
                             "role": "k8s-node",
                         },
+                        "node_scope": "explicit",
+                        "explicit_nodes": ["node-1"],
+                        "node_ssh_template": {
+                            "user": "ops",
+                            "port": 2222,
+                            "password_ref": "env:NODE_PASSWORD",
+                        },
+                        "node_credential_exceptions": {"node-2": "node-2.json"},
                     }
                 ),
                 encoding="utf-8",
             )
             config = ConnectionStore(root).load_cluster_config("cluster.json")
             self.assertEqual(config.cluster_name, "prod-main")
-            self.assertEqual(config.node_scope, "none")
+            self.assertEqual(config.node_scope, "explicit")
+            self.assertEqual(config.explicit_nodes, ["node-1"])
+            self.assertEqual(config.node_ssh_template["user"], "ops")
+            self.assertEqual(config.node_credential_exceptions, {"node-2": "node-2.json"})
             self.assertEqual(config.api_timeout, 15)
             self.assertIsNotNone(config.master)
             self.assertEqual(config.master.host, "10.0.0.2")

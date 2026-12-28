@@ -6,7 +6,7 @@
 - 通过 SSH 远程执行
 - 通过跳板机 SSH 远程执行
 
-当前已包含 **k8s 通道 A 集群级只读检查**；**不包含 Ansible 编排**，也 **不包含通道 B 节点枚举与批量修复**。
+当前已包含 **k8s 通道 A 集群级只读检查**，以及按 `node_scope` 显式开启的 **通道 B 节点枚举与汇总**；**不包含 Ansible 编排**，也 **不包含按 target 自动路由的批量修复**（节点修复仍按单节点执行）。
 
 ## 当前能力
 
@@ -24,7 +24,8 @@ V1 已支持以下主链路：
 
 - CPU 使用率检查
 - 内存使用率检查
-- 磁盘使用率检查
+- 磁盘使用率检查（根分区，保持既有 `resource.disk_usage` 阈值不变）
+- 全分区使用率检查（`resource.partition_usage`，逐非虚拟分区判定使用率与 inode，阈值 `85%` warn / `90%` fail，仅提示清理或扩容）
 - 默认网络接口检查
 - `net.ipv4.tcp_syncookies` 检查
 - `net.ipv4.ip_forward` 检查
@@ -34,8 +35,10 @@ V1 已支持以下主链路：
 
 - `target_role`：用户显式指定的目标角色，支持 `physical`、`vm`、`k8s-node`，默认 `physical`
 - `environment_type`：系统探测得到的环境类型，仅表达事实，不替代 `target_role`
-- `config_values`：当前值对应的配置来源线索
+- `config_values`：当前值对应的配置来源线索（含 `os_release_*` 原始字段）
 - `vm_insights`：VM 场景下的 CPU 类型与 NUMA 相关事实
+- `os_profile`：由 `/etc/os-release` 归一化得到的 `os_family`、`os_profile`、`package_manager`；未适配发行版记 `collection_errors.os_profile=unsupported_os`
+- `partitions`：`df -P`/`df -i`/`lsblk` 采集到的挂载点、设备、文件系统、使用率、inode 使用率、磁盘类型与虚拟文件系统标记
 - `collection_errors`：单项采集失败原因；采集失败不会中断流程，也不会被当作正常值判定
 
 本地与 SSH 模式共用 `src/shell/collect_system_info.sh` 作为唯一采集逻辑来源，SSH 模式以内联命令执行该脚本，不向远端写入临时文件。
@@ -208,7 +211,7 @@ python3 -m src.main check \
 - [Linux K8s Node 清单](/Users/chunliu/work/github/devops-agent/metrics/linux-k8s-node-metrics.md)
 - [Linux VM 附加清单](/Users/chunliu/work/github/devops-agent/metrics/linux-vm-metrics.md)
 
-## 执行 k8s 集群级只读巡检（通道 A）
+## 执行 k8s 集群巡检（通道 A + 可选通道 B）
 
 先在 `third-depend/` 下按 `third-depend/k8s-cluster.example.json` 准备集群配置（真实配置不入库），然后执行：
 
@@ -223,8 +226,10 @@ python3 -m src.main check-k8s \
 - 支持 `master_ssh`（复用 SSH 登录 master，读取 kubeconfig 认证信息并调用 apiserver）与 `direct_api`（凭证来自 `api_token_ref` 文件引用或 `env:VAR` 环境变量引用），`auto` 按是否配置 `master` 选择入口
 - 默认 `node_scope=none`，只产出 9 条集群级只读规则，不修改集群配置
 - 单个采集组失败记入 `collection_errors`，相关规则输出 `error` 状态与 `suggested_fix=unknown`，不中断整体巡检
-- 输出的 `results` 可直接作为 `plan-fix` 输入；因集群级规则全部只读，修复计划为空
-
+- `node_scope=all` 时从集群节点列表枚举全部节点，`node_scope=explicit` 按 `explicit_nodes`（节点名或 IP）过滤；超过 `max_nodes`（默认 50）直接报错要求显式调整配置
+- 节点默认使用 `node_ssh_template` 统一 SSH 凭证（支持 `password_ref` 引用 `env:VAR` 或 `third-depend/` 下文件，避免明文入库），`node_credential_exceptions` 按节点名映射到 `third-depend/` 连接配置文件时优先使用例外配置
+- 每个节点复用单机 `check()` 与 `k8s-node` 规则集；不可达节点在 `nodes[].error` 与 `node_collection_errors` 中记录脱敏后的错误，`check` 为 `null`，其余节点继续检查；`summary` 区分 `checked_nodes`、`unreachable_nodes`、`issue_nodes`
+- 输出的 `results` 与 `nodes[].check.results` 可直接作为 `plan-fix` 输入；集群级规则全部只读，节点级修复计划保留节点 IP 作为 `target`，V1.5 按单节点执行 `apply-fix`
 ## 生成修复计划
 
 在 `check` 成功生成结果文件后，执行：
@@ -292,10 +297,11 @@ python3 -m src.main apply-fix \
 当前 V1 仍然是第一阶段实现，边界如下：
 
 - 只支持 Linux 目标系统
-- 实现 physical/vm 基础规则集，以及 k8s-node 最小必需网络参数规则
+- 实现 physical/vm 基础规则集（含全分区使用率与 OS profile 归一化），以及 k8s-node 最小必需网络参数规则
 - 只支持本地执行和 SSH/跳板 SSH 执行
 - 不支持 Ansible 编排
-- k8s 巡检仅支持通道 A（集群级只读，两种入口，默认 `node_scope=none`），不支持通道 B 节点枚举与批量修复
+- k8s 巡检支持通道 A（集群级只读，两种入口）与显式开启的通道 B（节点枚举、逐节点复用单机巡检、不可达降级与聚合修复计划），默认 `node_scope=none`
+- 节点级修复计划按 `target` 逐节点手动执行 `apply-fix`，不支持按 target 自动路由的批量修复
 - 不支持复杂的无人值守批量修复
 
 后续可以继续沿着已有骨架扩展到更多规则、更多修复项，以及 k8s 检查能力。

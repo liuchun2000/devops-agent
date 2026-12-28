@@ -101,6 +101,8 @@ class SystemInfo:
     sysctl: dict[str, str]
     config_values: dict[str, Any] = field(default_factory=dict)
     vm_insights: dict[str, Any] = field(default_factory=dict)
+    os_profile: dict[str, Any] = field(default_factory=dict)
+    partitions: list[dict[str, Any]] = field(default_factory=list)
     collection_errors: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:

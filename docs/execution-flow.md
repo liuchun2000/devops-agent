@@ -8,19 +8,21 @@
 4. 输出 JSON 结果，顶层附带 `target_role` 与 `environment_type`。
 5. 记录巡检日志。
 
-## check-k8s（通道 A，集群级只读）
+## check-k8s（通道 A + 可选通道 B）
 
 1. 读取 `third-depend/` 下的集群配置，解析入口模式（`master_ssh` / `direct_api` / `auto`）。
-2. 校验 `node_scope=none`（节点枚举与逐节点执行属于后续阶段）。
-3. 执行集群事实采集，8 个采集组按段返回；单项失败记入 `collection_errors`，不中断。
-4. 装配并执行 9 条集群级只读规则，输出 `scope=k8s-cluster` 的结果 JSON 与操作日志。
-5. 集群结果中的 `results` 可与现有 `plan-fix` 对接；因集群级规则全部只读，修复计划为空。
+2. 执行集群控制面事实采集，8 个采集组按段返回；单项失败记入 `collection_errors`，不中断。
+3. 装配并执行 9 条集群级只读规则，输出 `scope=k8s-cluster` 的结果 JSON 与操作日志。
+4. `node_scope=none` 时跳过节点层；`all` 从集群节点列表枚举全部节点，`explicit` 按 `explicit_nodes` 匹配名称或 IP（API 不可达时按显式值独立执行），节点数超过 `max_nodes` 时拒绝执行。
+5. 逐节点按例外连接配置（`node_credential_exceptions`）优先、否则 `node_ssh_template` 构造 SSH 目标，复用单机 `check()` 与 `k8s-node` 规则集；节点失败在 `nodes[].error` 与 `node_collection_errors` 记录脱敏后的错误，`check` 为 `null`，继续处理其他节点。
+6. 汇总 `summary`（`total_nodes`、`checked_nodes`、`unreachable_nodes`、`issue_nodes`），节点结果挂在 `nodes[].check.results`；通道 A 与通道 B 结论互相独立。
 
 ## plan-fix
 
-1. 读取 `check` 输出结果。
-2. 过滤存在修复定义的问题项。
-3. 生成待确认修复计划。
+1. 读取 `check` 或 `check-k8s` 输出结果。
+2. `scope=k8s-cluster` 时用 `parse_cluster_check_results()` 聚合集群级 `results` 与 `nodes[].check.results`，否则按单机结果解析。
+3. 过滤存在修复定义的问题项。
+4. 生成待确认修复计划；节点级计划保留节点 IP 作为 `target`，V1.5 按单节点执行 `apply-fix`。
 
 ## apply-fix
 

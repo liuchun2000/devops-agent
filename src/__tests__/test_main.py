@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,7 +24,7 @@ from src.core.models import (
 from src.core.service import AgentService
 from src.detectors.system import DEFAULT_COLLECTION_SCRIPT
 from src.executors.base import BaseExecutor
-from src.main import build_parser, build_target_config
+from src.main import build_parser, build_target_config, main
 from src.storage.connection_store import ConnectionStore
 
 
@@ -137,7 +138,7 @@ class MainFlowTestCase(unittest.TestCase):
 
             self.assertEqual(payload["target_role"], "k8s-node")
             self.assertEqual(payload["environment_type"], "vm")
-            self.assertEqual(len(payload["results"]), 9)
+            self.assertEqual(len(payload["results"]), 10)
             self.assertTrue(
                 all(item["environment_type"] == "vm" for item in payload["results"])
             )
@@ -165,6 +166,66 @@ class MainFlowTestCase(unittest.TestCase):
         self.assertEqual(config.entry_mode, "master_ssh")
         self.assertEqual(config.node_scope, "none")
         self.assertIsNotNone(config.master)
+
+    def test_plan_fix_dispatches_cluster_payload(self) -> None:
+        node_result = {
+            "target": "10.0.0.2",
+            "environment_type": "physical",
+            "check_id": "kernel.tcp_syncookies",
+            "status": "fail",
+            "severity": "warning",
+            "summary": "检查 TCP SYN cookies 是否启用",
+            "details": {
+                "setting_key": "net.ipv4.tcp_syncookies",
+                "expected": "1",
+                "actual": "0",
+            },
+            "suggested_fix": "true",
+            "suggested_fix_details": {
+                "fix_id": "fix-kernel.tcp_syncookies",
+                "description": "调整参数",
+                "command_preview": "sysctl -w net.ipv4.tcp_syncookies=1",
+                "effect": "立即生效",
+                "impact": "低风险",
+                "can_auto_fix": True,
+            },
+            "can_auto_fix": True,
+        }
+        cluster_payload = {
+            "cluster": "prod-main",
+            "scope": "k8s-cluster",
+            "results": [],
+            "nodes": [
+                {
+                    "name": "node-1",
+                    "internal_ip": "10.0.0.2",
+                    "api_ready": True,
+                    "check": {"results": [node_result]},
+                    "error": None,
+                },
+                {
+                    "name": "node-2",
+                    "internal_ip": "10.0.0.3",
+                    "api_ready": False,
+                    "check": None,
+                    "error": {"code": "node_collection_failed", "message": "timeout"},
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            input_path = Path(temp_dir) / "cluster.json"
+            output_path = Path(temp_dir) / "plan.json"
+            input_path.write_text(json.dumps(cluster_payload), encoding="utf-8")
+            with patch.object(
+                sys,
+                "argv",
+                ["main.py", "plan-fix", "--input", str(input_path), "--output", str(output_path)],
+            ), patch("builtins.print"):
+                main()
+            plan = json.loads(output_path.read_text(encoding="utf-8"))["fix_plan"]
+        self.assertEqual(len(plan), 1)
+        self.assertEqual(plan[0]["target"], "10.0.0.2")
+        self.assertEqual(plan[0]["fix_id"], "fix-enable-tcp-syncookies")
 
 
 if __name__ == "__main__":

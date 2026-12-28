@@ -1,25 +1,98 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src.core.exceptions import ConfigurationError
-from src.core.models import (
-    CommandResult,
-    K8sClusterConfig,
-)
-from src.core.service import AgentService, parse_check_results
 from src.checks.k8s_cluster.__tests__.test_cluster_checks import _healthy_cluster
+from src.core.exceptions import ConfigurationError, ExecutionError
+from src.core.models import (
+    ClusterInfo,
+    CommandResult,
+    ExecutionMode,
+    K8sClusterConfig,
+    TargetRole,
+)
+from src.core.service import (
+    AgentService,
+    parse_check_results,
+    parse_cluster_check_results,
+)
 from src.detectors.k8s_cluster import K8sClusterDetector
+from src.detectors.system import DEFAULT_COLLECTION_SCRIPT
+from src.executors.base import BaseExecutor
+
+
+class FakeNodeExecutor(BaseExecutor):
+    def __init__(self, payload: dict) -> None:
+        self.payload = payload
+
+    def run(self, command: str, timeout: int = 30) -> CommandResult:
+        return CommandResult(
+            command=command,
+            return_code=0,
+            stdout=json.dumps(self.payload),
+            stderr="",
+            duration_ms=1,
+        )
+
+
+def _node_collection_payload() -> dict:
+    return {
+        "hostname": "node-1",
+        "os_type": "Linux",
+        "os_version": "Ubuntu 22.04",
+        "kernel_version": "5.15.0",
+        "virtualization_type": "physical",
+        "target_role": "k8s-node",
+        "cpu_usage_percent": 10,
+        "memory_usage_percent": 20,
+        "disk_usage_percent": 30,
+        "network_default_interface": "eth0",
+        "network_rx_bytes": 1,
+        "network_tx_bytes": 2,
+        "sysctl": {
+            "net.ipv4.tcp_syncookies": "1",
+            "net.ipv4.ip_forward": "0",
+            "net.bridge.bridge-nf-call-iptables": "1",
+            "net.bridge.bridge-nf-call-ip6tables": "1",
+            "net.netfilter.nf_conntrack_tcp_be_liberal": "1",
+        },
+        "config_values": {
+            "os_release_id": "ubuntu",
+            "os_release_version_id": "22.04",
+            "os_release_id_like": "debian",
+        },
+        "vm_insights": {},
+        "os_profile": {},
+        "partitions": [
+            {
+                "mountpoint": "/",
+                "device": "/dev/sda1",
+                "fstype": "ext4",
+                "used_percent": 30,
+                "inode_used_percent": 10,
+                "disk_type": "ssd",
+                "virtual": False,
+            }
+        ],
+        "collection_errors": {},
+    }
 
 
 class ClusterServiceTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.workspace = Path(self.temp_dir.name)
+        shell_dir = self.workspace / "src/shell"
+        shell_dir.mkdir(parents=True)
+        shutil.copyfile(
+            DEFAULT_COLLECTION_SCRIPT, shell_dir / "collect_system_info.sh"
+        )
         self.service = AgentService(self.workspace)
         self.config = K8sClusterConfig(cluster_name="prod-main")
 
@@ -53,10 +126,241 @@ class ClusterServiceTestCase(unittest.TestCase):
         self.assertEqual(logged["cluster"], "prod-main")
         self.assertEqual(len(logged["results"]), 9)
 
-    def test_node_scope_none_is_required_in_stage_one(self) -> None:
-        config = K8sClusterConfig(cluster_name="prod-main", node_scope="all")
-        with self.assertRaises(ConfigurationError):
-            self.service.check_cluster(config)
+    def test_invalid_node_scope_rejected(self) -> None:
+        config = K8sClusterConfig(cluster_name="prod-main", node_scope="bogus")
+        with patch.object(
+            self.service.cluster_detector, "detect", return_value=_healthy_cluster()
+        ):
+            with self.assertRaises(ConfigurationError):
+                self.service.check_cluster(config)
+
+    def test_node_scope_all_checks_nodes_and_degrades_unreachable(self) -> None:
+        info = _healthy_cluster()
+        info.nodes = [
+            {"name": "node-1", "internal_ip": "10.0.0.2", "ready": True},
+            {"name": "node-2", "internal_ip": "10.0.0.3", "ready": False},
+        ]
+        config = K8sClusterConfig(
+            cluster_name="prod-main",
+            node_scope="all",
+            node_ssh_template={"user": "root", "port": 22, "password": "node-pass"},
+        )
+        seen_targets = []
+
+        def fake_build_executor(context):
+            seen_targets.append(context.target)
+            if context.target.host == "10.0.0.3":
+                raise ExecutionError("ssh connection failed TARGET_PASSWORD=node-pass")
+            return FakeNodeExecutor(_node_collection_payload())
+
+        with patch.object(
+            self.service.cluster_detector, "detect", return_value=info
+        ), patch("src.core.service.build_executor", side_effect=fake_build_executor):
+            payload = self.service.check_cluster(config)
+
+        self.assertEqual(payload["node_scope"], "all")
+        self.assertEqual(payload["summary"], {
+            "total_nodes": 2,
+            "checked_nodes": 1,
+            "unreachable_nodes": 1,
+            "issue_nodes": 0,
+        })
+        by_name = {entry["name"]: entry for entry in payload["nodes"]}
+        self.assertIsNotNone(by_name["node-1"]["check"])
+        self.assertIsNone(by_name["node-1"]["error"])
+        self.assertEqual(by_name["node-1"]["api_ready"], True)
+        self.assertIsNone(by_name["node-2"]["check"])
+        self.assertEqual(by_name["node-2"]["error"]["code"], "node_collection_failed")
+        self.assertNotIn("node-pass", by_name["node-2"]["error"]["message"])
+        self.assertIn("***", by_name["node-2"]["error"]["message"])
+        self.assertIn("node_collection_failed", payload["node_collection_errors"]["node-2"])
+
+        node_targets = [target for target in seen_targets if target.host.startswith("10.0.0.")]
+        self.assertTrue(node_targets)
+        for target in node_targets:
+            self.assertEqual(target.role, TargetRole.K8S_NODE)
+            self.assertEqual(target.mode, ExecutionMode.SSH)
+        self.assertEqual(node_targets[0].user, "root")
+        self.assertEqual(node_targets[0].password, "node-pass")
+
+        logs = list((self.workspace / "oplog").glob("modify-check-k8s-*.log"))
+        self.assertEqual(len(logs), 1)
+        logged = json.loads(logs[0].read_text(encoding="utf-8"))
+        self.assertEqual(logged["summary"]["unreachable_nodes"], 1)
+        self.assertIn("node-2", logged["node_collection_errors"])
+
+    def test_node_credential_exception_overrides_template(self) -> None:
+        third_depend = self.workspace / "third-depend"
+        third_depend.mkdir(parents=True)
+        (third_depend / "exception-node.json").write_text(
+            json.dumps(
+                {
+                    "mode": "ssh",
+                    "host": "ignored-host",
+                    "user": "special",
+                    "port": 2222,
+                    "password": "exception-pass",
+                    "role": "physical",
+                }
+            ),
+            encoding="utf-8",
+        )
+        config = K8sClusterConfig(
+            cluster_name="prod-main",
+            node_scope="explicit",
+            explicit_nodes=["node-1"],
+            node_ssh_template={"user": "template-user", "password": "template-pass"},
+            node_credential_exceptions={"node-1": "exception-node.json"},
+        )
+        seen_targets = []
+
+        def fake_build_executor(context):
+            seen_targets.append(context.target)
+            return FakeNodeExecutor(_node_collection_payload())
+
+        with patch.object(
+            self.service.cluster_detector, "detect", return_value=_healthy_cluster()
+        ), patch("src.core.service.build_executor", side_effect=fake_build_executor):
+            payload = self.service.check_cluster(config)
+
+        self.assertEqual(len(payload["nodes"]), 1)
+        node_target = [target for target in seen_targets if target.host == "10.0.0.2"][0]
+        self.assertEqual(node_target.user, "special")
+        self.assertEqual(node_target.port, 2222)
+        self.assertEqual(node_target.password, "exception-pass")
+        self.assertEqual(node_target.role, TargetRole.K8S_NODE)
+
+    def test_node_template_password_ref_does_not_store_plaintext(self) -> None:
+        third_depend = self.workspace / "third-depend"
+        third_depend.mkdir(parents=True)
+        (third_depend / "node-pass.txt").write_text("file-pass\n", encoding="utf-8")
+        os.environ["DEVOPS_TEST_NODE_PASSWORD"] = "env-pass"
+        seen_targets = []
+
+        def fake_build_executor(context):
+            seen_targets.append(context.target)
+            return FakeNodeExecutor(_node_collection_payload())
+
+        try:
+            for password_ref, expected in (
+                ("env:DEVOPS_TEST_NODE_PASSWORD", "env-pass"),
+                ("node-pass.txt", "file-pass"),
+            ):
+                config = K8sClusterConfig(
+                    cluster_name="prod-main",
+                    node_scope="explicit",
+                    explicit_nodes=["node-1"],
+                    node_ssh_template={"user": "root", "password_ref": password_ref},
+                )
+                with patch.object(
+                    self.service.cluster_detector, "detect", return_value=_healthy_cluster()
+                ), patch(
+                    "src.core.service.build_executor", side_effect=fake_build_executor
+                ):
+                    self.service.check_cluster(config)
+                node_target = [t for t in seen_targets if t.host == "10.0.0.2"][-1]
+                self.assertEqual(node_target.password, expected)
+        finally:
+            del os.environ["DEVOPS_TEST_NODE_PASSWORD"]
+
+    def test_explicit_nodes_run_when_api_unavailable(self) -> None:
+        info = ClusterInfo(
+            cluster_name="prod-main",
+            entry_mode="direct_api",
+            nodes=[],
+            collection_errors={"nodes": "requires_master_ssh"},
+        )
+        config = K8sClusterConfig(
+            cluster_name="prod-main",
+            entry_mode="direct_api",
+            api_server="https://127.0.0.1:6443",
+            node_scope="explicit",
+            explicit_nodes=["10.0.0.9"],
+            node_ssh_template={"user": "root", "password": "node-pass"},
+        )
+        with patch.object(
+            self.service.cluster_detector, "detect", return_value=info
+        ), patch(
+            "src.core.service.build_executor",
+            return_value=FakeNodeExecutor(_node_collection_payload()),
+        ):
+            payload = self.service.check_cluster(config)
+
+        self.assertEqual(len(payload["nodes"]), 1)
+        entry = payload["nodes"][0]
+        self.assertEqual(entry["name"], "10.0.0.9")
+        self.assertEqual(entry["internal_ip"], "10.0.0.9")
+        self.assertIsNone(entry["api_ready"])
+        self.assertIsNotNone(entry["check"])
+        self.assertEqual(payload["node_collection_errors"], {})
+        self.assertEqual(payload["summary"]["checked_nodes"], 1)
+        self.assertEqual(payload["summary"]["total_nodes"], 1)
+
+    def test_node_scope_exceeds_max_nodes_rejected(self) -> None:
+        info = _healthy_cluster()
+        info.nodes = [
+            {"name": "node-1", "internal_ip": "10.0.0.2", "ready": True},
+            {"name": "node-2", "internal_ip": "10.0.0.3", "ready": True},
+        ]
+        config = K8sClusterConfig(
+            cluster_name="prod-main", node_scope="all", max_nodes=1
+        )
+        with patch.object(
+            self.service.cluster_detector, "detect", return_value=info
+        ):
+            with self.assertRaises(ConfigurationError):
+                self.service.check_cluster(config)
+
+    def test_parse_cluster_check_results_aggregates_node_plan(self) -> None:
+        node_result = {
+            "target": "10.0.0.2",
+            "environment_type": "physical",
+            "check_id": "kernel.tcp_syncookies",
+            "status": "fail",
+            "severity": "warning",
+            "summary": "检查 TCP SYN cookies 是否启用",
+            "details": {
+                "setting_key": "net.ipv4.tcp_syncookies",
+                "expected": "1",
+                "actual": "0",
+            },
+            "suggested_fix": "true",
+            "suggested_fix_details": {
+                "fix_id": "fix-kernel.tcp_syncookies",
+                "description": "调整参数",
+                "command_preview": "sysctl -w net.ipv4.tcp_syncookies=1",
+                "effect": "立即生效",
+                "impact": "低风险",
+                "can_auto_fix": True,
+            },
+            "can_auto_fix": True,
+        }
+        info = _healthy_cluster()
+        with patch.object(self.service.cluster_detector, "detect", return_value=info):
+            payload = self.service.check_cluster(self.config)
+        payload["nodes"] = [
+            {
+                "name": "node-1",
+                "internal_ip": "10.0.0.2",
+                "api_ready": True,
+                "check": {"results": [node_result]},
+                "error": None,
+            },
+            {
+                "name": "node-2",
+                "internal_ip": "10.0.0.3",
+                "api_ready": False,
+                "check": None,
+                "error": {"code": "node_collection_failed", "message": "timeout"},
+            },
+        ]
+        results = parse_cluster_check_results(payload)
+        self.assertEqual(len(results), 10)
+        self.assertEqual(results[-1].target, "10.0.0.2")
+        plan = self.service.build_fix_plan(results)
+        self.assertEqual(len(plan), 1)
+        self.assertEqual(plan[0].fix_id, "fix-enable-tcp-syncookies")
+        self.assertEqual(plan[0].target, "10.0.0.2")
 
     def test_cluster_results_are_read_only_for_plan_fix(self) -> None:
         info = _healthy_cluster()

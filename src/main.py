@@ -5,7 +5,11 @@ import json
 from pathlib import Path
 
 from src.core.models import ExecutionContext, ExecutionMode, TargetConfig, TargetRole
-from src.core.service import AgentService, parse_check_results
+from src.core.service import (
+    AgentService,
+    parse_check_results,
+    parse_cluster_check_results,
+)
 from src.core.utils import dump_json_file, load_json_file, sanitize_payload
 from src.storage.connection_store import ConnectionStore
 
@@ -27,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     check_parser.add_argument("--output", required=True)
 
     cluster_parser = subparsers.add_parser(
-        "check-k8s", help="执行 k8s 集群级只读巡检（通道 A）"
+        "check-k8s", help="执行 k8s 集群巡检（通道 A，按 node_scope 启用通道 B）"
     )
     cluster_parser.add_argument(
         "--config", required=True, help="third-depend/ 下的集群配置文件名或绝对路径"
@@ -91,7 +95,10 @@ def main() -> None:
 
     if args.command == "plan-fix":
         payload = load_json_file(Path(args.input))
-        raw_results = parse_check_results(payload)
+        if payload.get("scope") == "k8s-cluster":
+            raw_results = parse_cluster_check_results(payload)
+        else:
+            raw_results = parse_check_results(payload)
         plan = [item.to_dict() for item in service.build_fix_plan(raw_results)]
         dump_json_file(Path(args.output), {"fix_plan": plan})
         print(json.dumps(sanitize_payload({"fix_plan": plan}), ensure_ascii=False, indent=2))

@@ -38,10 +38,13 @@ class RunnerTestCase(unittest.TestCase):
         )
 
     def test_role_selects_checks(self) -> None:
-        self.assertEqual(len(build_checks_for_role(TargetRole.PHYSICAL)), 6)
-        self.assertEqual(len(build_checks_for_role(TargetRole.VM)), 6)
+        physical_ids = {check.check_id for check in build_checks_for_role(TargetRole.PHYSICAL)}
+        vm_ids = {check.check_id for check in build_checks_for_role(TargetRole.VM)}
+        self.assertEqual(len(physical_ids), 7)
+        self.assertEqual(len(vm_ids), 7)
+        self.assertIn("resource.partition_usage", physical_ids)
         k8s_ids = {check.check_id for check in build_checks_for_role(TargetRole.K8S_NODE)}
-        self.assertEqual(len(k8s_ids), 9)
+        self.assertEqual(len(k8s_ids), 10)
         self.assertIn("k8s.bridge_nf_call_iptables", k8s_ids)
         self.assertIn("k8s.conntrack_tcp_be_liberal", k8s_ids)
 

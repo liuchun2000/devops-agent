@@ -8,10 +8,17 @@ from src.checks.k8s_cluster.cluster_checks import (
     run_cluster_checks,
 )
 from src.checks.runner import build_checks_for_role, run_checks
-from src.core.exceptions import ConfigurationError, FixPlanError
+from src.core.exceptions import (
+    ConfigurationError,
+    DevOpsAgentError,
+    ExecutionError,
+    FixPlanError,
+    UnsupportedOSError,
+)
 from src.core.models import (
     CheckResult,
     CheckStatus,
+    ClusterInfo,
     ExecutionContext,
     ExecutionMode,
     FixExecutionResult,
@@ -23,11 +30,14 @@ from src.core.models import (
     TargetConfig,
     TargetRole,
 )
+from src.core.node_targets import build_node_target, select_nodes
+from src.core.utils import mask_sensitive_text
 from src.detectors.k8s_cluster import K8sClusterDetector
 from src.detectors.system import SystemDetector, classify_environment
 from src.executors.factory import build_executor
 from src.remediations.command_policy import CommandPolicy
 from src.remediations.fixes import build_fix_plan_item
+from src.storage.connection_store import ConnectionStore
 from src.storage.experience_store import ExperienceStore
 from src.storage.log_store import OperationLogStore
 
@@ -41,6 +51,7 @@ class AgentService:
         self.experience_store = ExperienceStore(workspace / "experience")
         self.system_detector = SystemDetector(workspace / "src/shell/collect_system_info.sh")
         self.cluster_detector = K8sClusterDetector()
+        self.connection_store = ConnectionStore(workspace / "third-depend")
         self.command_policy = command_policy or CommandPolicy()
 
     def check(self, context: ExecutionContext) -> dict[str, Any]:
@@ -69,9 +80,7 @@ class AgentService:
         return payload
 
     def check_cluster(self, config: K8sClusterConfig) -> dict[str, Any]:
-        """通道 A 集群级只读巡检；节点枚举与逐节点执行属于阶段 2。"""
-        if config.node_scope != "none":
-            raise ConfigurationError("当前仅支持 node_scope=none 的集群级只读检查")
+        """通道 A 控制面只读巡检，按 node_scope 枚举并汇总通道 B 节点检查。"""
         cluster_info = self.cluster_detector.detect(config)
         context = ExecutionContext(
             target=config.master
@@ -79,6 +88,9 @@ class AgentService:
             workspace=self.workspace,
         )
         results = run_cluster_checks(build_cluster_checks(), context, cluster_info)
+        node_entries, node_collection_errors, node_summary = self._run_node_checks(
+            config, cluster_info
+        )
         payload = {
             "cluster": config.cluster_name,
             "scope": "k8s-cluster",
@@ -98,14 +110,9 @@ class AgentService:
             },
             "collection_errors": cluster_info.collection_errors,
             "results": [result.to_dict() for result in results],
-            "nodes": [],
-            "node_collection_errors": {},
-            "summary": {
-                "total_nodes": len(cluster_info.nodes),
-                "checked_nodes": 0,
-                "unreachable_nodes": 0,
-                "issue_nodes": 0,
-            },
+            "nodes": node_entries,
+            "node_collection_errors": node_collection_errors,
+            "summary": node_summary,
         }
         self.log_store.write(
             "check-k8s",
@@ -117,9 +124,78 @@ class AgentService:
                 "environment_type": cluster_info.environment_type,
                 "collection_errors": cluster_info.collection_errors,
                 "results": payload["results"],
+                "node_collection_errors": node_collection_errors,
+                "summary": payload["summary"],
+                "nodes": [
+                    {
+                        "name": entry["name"],
+                        "internal_ip": entry["internal_ip"],
+                        "error": entry["error"],
+                    }
+                    for entry in node_entries
+                ],
             },
         )
         return payload
+
+    def _run_node_checks(
+        self, config: K8sClusterConfig, cluster_info: ClusterInfo
+    ) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, int]]:
+        """逐节点复用单机巡检，单节点失败记录错误并继续处理其它节点。"""
+        selected = select_nodes(config, cluster_info)
+        entries: list[dict[str, Any]] = []
+        errors: dict[str, str] = {}
+        checked_nodes = 0
+        unreachable_nodes = 0
+        issue_nodes = 0
+
+        for node in selected:
+            name = node["name"] or node["internal_ip"] or "unknown"
+            entry: dict[str, Any] = {
+                "name": name,
+                "internal_ip": node["internal_ip"],
+                "api_ready": node["api_ready"],
+                "check": None,
+                "error": None,
+            }
+            target: TargetConfig | None = None
+            try:
+                target = build_node_target(
+                    config, name, node["internal_ip"], self.connection_store
+                )
+                node_payload = self.check(
+                    ExecutionContext(target=target, workspace=self.workspace)
+                )
+            except DevOpsAgentError as exc:
+                code = _node_error_code(exc)
+                message = _mask_node_error(str(exc), target)
+            except OSError as exc:
+                code = "node_transport_error"
+                message = _mask_node_error(str(exc), target)
+            else:
+                entry["check"] = node_payload
+                checked_nodes += 1
+                if any(
+                    item["status"] in {"warn", "fail", "error"}
+                    for item in node_payload["results"]
+                ):
+                    issue_nodes += 1
+                entries.append(entry)
+                continue
+
+            entry["error"] = {"code": code, "message": message}
+            errors[name] = f"{code}: {message}"
+            unreachable_nodes += 1
+            entries.append(entry)
+
+        return entries, errors, {
+            "total_nodes": (
+                len(selected) if config.node_scope != "none" else len(cluster_info.nodes)
+            ),
+            "checked_nodes": checked_nodes,
+            "unreachable_nodes": unreachable_nodes,
+            "issue_nodes": issue_nodes,
+        }
 
     def build_fix_plan(self, check_results: list[CheckResult]) -> list[FixPlanItem]:
         plan_items: list[FixPlanItem] = []
@@ -182,6 +258,18 @@ class AgentService:
             else:
                 raise FixPlanError(f"修复失败: {item.fix_id}")
         return executed
+def parse_cluster_check_results(payload: dict[str, Any]) -> list[CheckResult]:
+    """聚合集群级结果与各节点单机结果，保留节点 IP 作为 target。"""
+    results = parse_check_results(payload)
+    for node in payload.get("nodes", []):
+        if not isinstance(node, dict):
+            continue
+        check_payload = node.get("check")
+        if isinstance(check_payload, dict):
+            results.extend(parse_check_results(check_payload))
+    return results
+
+
 def parse_check_results(payload: dict[str, Any]) -> list[CheckResult]:
     results: list[CheckResult] = []
     for item in payload.get("results", []):
@@ -208,3 +296,29 @@ def parse_check_results(payload: dict[str, Any]) -> list[CheckResult]:
 
 def _wrap_sudo_command(command: str) -> str:
     return command.replace("sudo ", "sudo -S -p '' ", 1)
+
+
+def _node_error_code(exc: DevOpsAgentError | OSError) -> str:
+    if isinstance(exc, UnsupportedOSError):
+        return "unsupported_os"
+    if isinstance(exc, ConfigurationError):
+        return "node_config_error"
+    if isinstance(exc, ExecutionError):
+        return "node_collection_failed"
+    if isinstance(exc, OSError):
+        return "node_transport_error"
+    return "node_check_failed"
+
+
+def _mask_node_error(message: str, target: TargetConfig | None) -> str:
+    masked = mask_sensitive_text(message)
+    if target is None:
+        return masked
+    passwords = [
+        password
+        for password in (target.password, target.jump_host and target.jump_host.password)
+        if isinstance(password, str) and password
+    ]
+    for password in passwords:
+        masked = masked.replace(password, "***")
+    return masked

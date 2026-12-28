@@ -5,13 +5,13 @@
 V1 采用统一执行框架，分为以下层次：
 
 - `src/main.py`：CLI 入口，负责 `check`、`check-k8s`、`plan-fix`、`apply-fix` 参数解析和命令分发
-- `src/core/`：领域模型、异常、主服务编排
+- `src/core/`：领域模型、异常、主服务编排；`node_targets.py` 负责通道 B 节点枚举与凭证模板/例外解析
 - `src/executors/`：本地执行与 SSH/跳板执行抽象，SSH 默认走密码认证
-- `src/detectors/`：系统识别与环境采集
-- `src/checks/`：规则定义与规则执行
+- `src/detectors/`：系统识别与环境采集；`os_profile.py` 将 `/etc/os-release` 归一化为 OS 画像，`k8s_cluster.py` 采集集群控制面事实
+- `src/checks/`：规则定义与规则执行（`k8s_cluster/` 为集群级只读规则）
 - `src/remediations/`：修复动作定义
 - `src/storage/`：日志、经验、连接、模型配置读写
-- `src/shell/`：可复用 shell 采集脚本，`collect_system_info.sh` 是 local 与 SSH 模式共用的唯一采集逻辑来源
+- `src/shell/`：可复用 shell 采集脚本，`collect_system_info.sh` 是 local 与 SSH 模式共用的唯一采集逻辑来源；`collect_k8s_cluster.sh` 用于集群控制面采集
 
 ## 主流程
 
@@ -34,4 +34,6 @@ V1 采用统一执行框架，分为以下层次：
 - `target_role` 表示用户显式指定的目标角色，驱动规则集装配；`environment_type` 表示系统探测得到的环境类型，用于表达事实，不替代 `target_role`。
 - 采集单项失败记录在 `collection_errors`，规则层据此输出 `error` 状态与 `suggested_fix=unknown`，不将失败回落值当作正常值判定。
 - 修复命令采用黑名单与白名单双控，动作附带 `risk_level`、修改前备份与回滚命令；SSH 密码等敏感字段在命令结果、日志、经验与结果 JSON 输出前脱敏。
-- K8s 集群巡检分两层：当前已落地通道 A（单 master 或直连 API 的 9 条集群级只读规则，默认 `node_scope=none`）；通道 B 节点枚举与复用 `k8s-node` 单机链路为后续阶段。
+- K8s 集群巡检分两层：通道 A 为单 master 或直连 API 的 9 条集群级只读规则；通道 B 在 `node_scope=all/explicit` 时从集群节点列表枚举节点，按 `node_ssh_template` + `node_credential_exceptions` 构造 SSH 目标并复用单机 `check()` 与 `k8s-node` 规则集，不可达节点降级记录不影响其他节点与集群级结论。
+- 集群结果由 `parse_cluster_check_results()` 聚合 `results` 与 `nodes[].check.results`，节点级修复计划保留节点 IP 作为 `target`；`plan-fix` 按 `scope=k8s-cluster` 自动分发。
+- 主机侧增强：`resource.partition_usage` 逐非虚拟分区判定使用率与 inode（不改动 `resource.disk_usage` 既有语义）；`os_profile` 仅用于命令回退与后续包管理器适配，规则阈值与判定逻辑保持 OS 无关。

@@ -124,6 +124,8 @@ k8s 检查拆为两层：
 3. 每个节点构造独立 `ExecutionContext`：`target=TargetConfig(mode=SSH, host=internal_ip, role=TargetRole.K8S_NODE, ...)`；凭证默认取 `node_ssh_template`，`node_credential_exceptions[node_name]` 命中的节点按例外连接配置覆盖，跳板机复用 `SSHHopConfig`。
 4. 调用现有 `AgentService.check(context)`，完全复用 `collect_system_info.sh`、`build_checks_for_role(TargetRole.K8S_NODE)` 与现有节点规则，不复制规则实现。
 
+实现约定：`node_ssh_template` 支持 `password_ref`（`env:VAR` 或 `third-depend/` 下文件路径）解析运行期密码，也支持 dict 或连接配置引用的 `jump_host`；`node_credential_exceptions` 按节点名（或 IP）命中 `third-depend/` 连接配置时覆盖模板，host 固定为节点 `internal_ip`、role 固定为 `k8s-node`；`node_scope=explicit` 在 API 不可达或显式值不在节点列表中时按显式值独立尝试，失败记入不可达错误，不静默跳过。
+
 ### 4.2 不可达节点降级
 
 节点 SSH 失败、超时或采集异常时：
@@ -221,6 +223,8 @@ k8s 检查拆为两层：
 - 新增 `resource.partition_usage`：逐真实分区判定使用率，阈值 `>=85%` warn、`>=90%` fail，inode 使用率 `>=85%` warn；`details` 输出 `mountpoint`、`device`、`fstype`、`used_percent`、`inode_used_percent`、`threshold`。
 - 修复建议仅提示清理或扩容，不自动执行。
 
+实现落点：采集在 `collect_system_info.sh`（`df -PT` 优先、回退 `df -P`，结合 `df -i -P` 与 `lsblk` 生成 `partitions`），解析与默认值在 `SystemDetector`，规则为 `src/checks/physical/basic_checks.py` 中的 `PartitionUsageCheck`，加入物理机/VM/k8s-node 基础规则集。
+
 ### 6.2 OS 版本差异适配
 
 新增 `src/detectors/os_profile.py`，基于 `/etc/os-release`（`ID`、`VERSION_ID`、`ID_LIKE`）归一化为 `os_family`、`os_profile`、`package_manager`，追加到 `SystemInfo`，不改动既有字段：
@@ -237,6 +241,8 @@ k8s 检查拆为两层：
 - 规则层阈值与判定逻辑保持 OS 无关，避免按 OS 复制规则；
 - OS 差异只体现在 `detectors/` 的命令回退与 `remediations/` 的命令生成（包管理器、路径、服务名）；
 - 现有 `classify_environment()` 继续只表达虚拟化事实，不与 `os_profile` 混淆。
+
+实现落点：`collect_system_info.sh` 从 `/etc/os-release` 采集 `ID`/`VERSION_ID`/`ID_LIKE` 到 `config_values`，`src/detectors/os_profile.py` 归一化并由 `SystemDetector` 写入 `SystemInfo.os_profile`；未适配发行版记 `collection_errors.os_profile=unsupported_os`。`systemd-detect-virt` 缺失时按 `/proc/cpuinfo` Hypervisor vendor、`/sys/class/dmi/id/product_name` 与可选 `dmidecode` 回退识别虚拟化类型。
 
 ### 6.3 GPU 与带宽
 
@@ -344,7 +350,7 @@ k8s 检查拆为两层：
 
 1. **阶段 0（安全性前置，已完成）**：`src/remediations/command_policy.py` 黑名单与白名单双控已接入 `apply_fix()`；SSH 密码脱敏、sysctl 配置备份回滚与 `risk_level` 分级均已落地。
 2. **阶段 1（V1.5，通道 A 只读，已完成）**：配置模型 + `K8sClusterDetector` + 8 个采集组 + 9 条集群级只读规则（含 apiserver/etcd 配置检查）+ `check-k8s` 输出；支持 `master_ssh` 与 `direct_api` 两种入口，默认 `node_scope=none`。
-3. **阶段 2（V1.5，通道 B 与主机增强）**：显式开启后的节点枚举、统一模板凭证 + 例外节点、逐节点复用 `check()`、不可达降级、聚合 `plan-fix`；同步完成多分区磁盘与 OS 版本差异适配。
+3. **阶段 2（V1.5，通道 B 与主机增强，已完成）**：`src/core/node_targets.py` 负责 `node_scope` 枚举、`max_nodes` 校验与模板/例外凭证解析；`AgentService.check_cluster()` 逐节点复用 `check()` 并在不可达时降级记录 `nodes[].error` 与 `node_collection_errors`，`summary` 区分 `checked_nodes` / `unreachable_nodes` / `issue_nodes`；新增 `parse_cluster_check_results()` 并让 `plan-fix` 按 `scope` 分发；`resource.partition_usage` 与 `os_profile`（`src/detectors/os_profile.py`）完成多分区磁盘与 OS 差异适配。
 4. **阶段 3（V2，节点插件与主机扩展）**：CNI/CRI/kubelet 协同规则、GPU/带宽、硬件巡检；先补 `metrics/` 清单、工具白名单确认与可配置阈值。
 5. **阶段 4（V2，受控批量修复）**：完成白名单双控与密码脱敏后，实现 Python 侧按 `target` 路由、灰度与失败即停。
 6. **阶段 5（V3，可选）**：无人值守风险分级与 Ansible 编排后端，需单独确认后启动。

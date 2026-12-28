@@ -122,6 +122,89 @@ class DiskUsageCheck(BaseCheck):
 
 
 @dataclass(slots=True)
+class PartitionUsageCheck(BaseCheck):
+    """逐真实分区判定使用率与 inode 使用率；仅提示清理或扩容，不自动修复。"""
+
+    check_id: str = "resource.partition_usage"
+    warn_threshold: float = 85.0
+    fail_threshold: float = 90.0
+    inode_warn_threshold: float = 85.0
+
+    def run(self, context: ExecutionContext, system_info: SystemInfo) -> CheckResult:
+        error = _collection_error(system_info, "partitions")
+        real_partitions = [
+            item for item in system_info.partitions if not item.get("virtual")
+        ]
+        details: dict[str, object] = {
+            "threshold": {
+                "warn": self.warn_threshold,
+                "fail": self.fail_threshold,
+                "inode_warn": self.inode_warn_threshold,
+            },
+            "partitions": real_partitions,
+            "abnormal_partitions": [],
+        }
+        if error or not real_partitions:
+            details["collection_error"] = error or "partitions_unavailable"
+            return CheckResult(
+                target=context.target.host,
+                environment_type=_environment_type(system_info),
+                check_id=self.check_id,
+                status=CheckStatus.ERROR,
+                severity=Severity.ERROR,
+                summary=_summary_with_effect(
+                    "全分区使用率检查",
+                    "识别非虚拟分区与 inode 空间紧张，避免数据盘写入失败或业务中断",
+                ),
+                details=details,
+                suggested_fix=SuggestedFixStatus.UNKNOWN,
+            )
+
+        abnormal: list[dict[str, object]] = []
+        worst_status = CheckStatus.PASS
+        for partition in real_partitions:
+            used = _partition_percent(partition, "used_percent")
+            inode_used = _partition_percent(partition, "inode_used_percent")
+            status = CheckStatus.PASS
+            if used >= self.fail_threshold:
+                status = CheckStatus.FAIL
+            elif used >= self.warn_threshold or inode_used >= self.inode_warn_threshold:
+                status = CheckStatus.WARN
+            if status != CheckStatus.PASS:
+                abnormal.append({**partition, "status": status.value})
+                if status == CheckStatus.FAIL:
+                    worst_status = CheckStatus.FAIL
+                elif worst_status == CheckStatus.PASS:
+                    worst_status = CheckStatus.WARN
+
+        details["abnormal_partitions"] = abnormal
+        reason = (
+            f"存在 {len(abnormal)} 个异常分区，需人工确认清理或扩容" if abnormal else None
+        )
+        return CheckResult(
+            target=context.target.host,
+            environment_type=_environment_type(system_info),
+            check_id=self.check_id,
+            status=worst_status,
+            severity=Severity.INFO if worst_status == CheckStatus.PASS else Severity.WARNING,
+            summary=_summary_with_effect(
+                "全分区使用率检查",
+                "识别非虚拟分区与 inode 空间紧张，避免数据盘写入失败或业务中断",
+                reason,
+            ),
+            details=details,
+            suggested_fix=SuggestedFixStatus.FALSE,
+        )
+
+
+def _partition_percent(partition: dict[str, object], key: str) -> float:
+    try:
+        return float(partition.get(key, 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+@dataclass(slots=True)
 class DefaultInterfaceCheck(BaseCheck):
     check_id: str = "network.default_interface"
 
@@ -230,6 +313,7 @@ def build_physical_checks() -> list[BaseCheck]:
         CPUUsageCheck(),
         MemoryUsageCheck(),
         DiskUsageCheck(),
+        PartitionUsageCheck(),
         DefaultInterfaceCheck(),
         SysctlValueCheck(
             check_id="kernel.tcp_syncookies",
