@@ -25,5 +25,5 @@
 ## 说明
 
 - 若目标不是显式指定的 `k8s-node`，则不采集本清单中的额外项。
-- `bridge-nf-call-iptables`、`bridge-nf-call-ip6tables`、`nf_conntrack_tcp_be_liberal` 期望值为 `1` 并参与规则判定；`nf_conntrack_max` 无固定期望值，仅作为事实采集项保留。
+- `bridge-nf-call-iptables`、`bridge-nf-call-ip6tables`、`nf_conntrack_tcp_be_liberal` 期望值为 `1`，参与规则判定，并在显式确认后支持自动修复与持久化；`nf_conntrack_max` 无固定期望值，仅作为事实采集项保留。
 - 该清单只覆盖当前确认的最小必需项，不额外扩展其它 Kubernetes 参数。

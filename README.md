@@ -28,7 +28,7 @@ V1 已支持以下主链路：
 - 默认网络接口检查
 - `net.ipv4.tcp_syncookies` 检查
 - `net.ipv4.ip_forward` 检查
-- 显式指定 `k8s-node` 时，额外检查 bridge 流量 iptables/ip6tables 与 conntrack 乱序包放行参数
+- 显式指定 `k8s-node` 时，额外检查 bridge 流量 iptables/ip6tables 与 conntrack 乱序包放行参数（均支持自动修复）
 
 当前采集结果还会附带：
 
@@ -248,7 +248,8 @@ python3 -m src.main apply-fix \
 说明：
 
 - 未携带 `--confirm` 时，命令会拒绝执行
-- 当前自动修复只覆盖少量低风险 sysctl 项；执行时会同时完成立即生效与持久化（写入 `/etc/sysctl.d/99-devops-agent.conf`，并清理 `/etc/sysctl.conf` 中的同名配置项），保证重启后仍保留
+- 当前自动修复覆盖 5 个 sysctl 项：`net.ipv4.tcp_syncookies`、`net.ipv4.ip_forward`，以及 `k8s-node` 场景下的 `net.bridge.bridge-nf-call-iptables`、`net.bridge.bridge-nf-call-ip6tables`、`net.netfilter.nf_conntrack_tcp_be_liberal`
+- 修复执行时同时完成立即生效与持久化（写入 `/etc/sysctl.d/99-devops-agent.conf`，并清理 `/etc/sysctl.conf` 中的同名配置项），保证重启后仍保留
 - 修复失败时会立即停止
 - SSH 场景下，`sudo` 会通过密码自动提权
 
