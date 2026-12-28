@@ -3,8 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from src.checks.physical.basic_checks import build_physical_checks
-from src.checks.runner import run_checks
+from src.checks.runner import build_checks_for_role, run_checks
 from src.core.exceptions import FixPlanError
 from src.core.models import (
     CheckResult,
@@ -34,10 +33,11 @@ class AgentService:
         executor = build_executor(context)
         system_info = self.system_detector.detect(context, executor)
         environment_type = classify_environment(system_info)
-        checks = build_physical_checks()
+        checks = build_checks_for_role(context.target.role)
         results = run_checks(checks, context, system_info)
         payload = {
             "target": context.target.host,
+            "target_role": context.target.role.value,
             "environment_type": environment_type,
             "system_info": system_info.to_dict(),
             "results": [result.to_dict() for result in results],
@@ -47,6 +47,7 @@ class AgentService:
             {
                 "action": "check",
                 "target": context.target.host,
+                "target_role": context.target.role.value,
                 "environment_type": environment_type,
                 "results": payload["results"],
             },

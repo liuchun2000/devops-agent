@@ -28,12 +28,17 @@ V1 已支持以下主链路：
 - 默认网络接口检查
 - `net.ipv4.tcp_syncookies` 检查
 - `net.ipv4.ip_forward` 检查
+- 显式指定 `k8s-node` 时，额外检查 bridge 流量 iptables/ip6tables 与 conntrack 乱序包放行参数
 
 当前采集结果还会附带：
 
-- `target_role`：目标角色，支持 `physical`、`vm`、`k8s-node`，默认 `physical`
+- `target_role`：用户显式指定的目标角色，支持 `physical`、`vm`、`k8s-node`，默认 `physical`
+- `environment_type`：系统探测得到的环境类型，仅表达事实，不替代 `target_role`
 - `config_values`：当前值对应的配置来源线索
 - `vm_insights`：VM 场景下的 CPU 类型与 NUMA 相关事实
+- `collection_errors`：单项采集失败原因；采集失败不会中断流程，也不会被当作正常值判定
+
+本地与 SSH 模式共用 `src/shell/collect_system_info.sh` 作为唯一采集逻辑来源，SSH 模式以内联命令执行该脚本，不向远端写入临时文件。
 
 ## 环境要求
 
@@ -184,7 +189,7 @@ python3 -m src.main check \
 - `vm` 表示虚拟机来宾机
 - 两者采集指标不完全一致，`vm` 会补充 `vm_insights` 中的 CPU 类型和 NUMA 事实
 
-只有显式传入 `--target-role k8s-node` 时，才会额外采集 Kubernetes Node 相关参数：
+只有显式传入 `--target-role k8s-node` 时，才会额外采集 Kubernetes Node 相关参数并启用对应的最小网络参数规则：
 
 ```bash
 python3 -m src.main check \
@@ -243,7 +248,7 @@ python3 -m src.main apply-fix \
 说明：
 
 - 未携带 `--confirm` 时，命令会拒绝执行
-- 当前自动修复只覆盖少量低风险 sysctl 项
+- 当前自动修复只覆盖少量低风险 sysctl 项；执行时会同时完成立即生效与持久化（写入 `/etc/sysctl.d/99-devops-agent.conf`，并清理 `/etc/sysctl.conf` 中的同名配置项），保证重启后仍保留
 - 修复失败时会立即停止
 - SSH 场景下，`sudo` 会通过密码自动提权
 
@@ -267,7 +272,7 @@ python3 -m src.main apply-fix \
 当前 V1 仍然是第一阶段实现，边界如下：
 
 - 只支持 Linux 目标系统
-- 只实现 physical/vm 最小规则集
+- 实现 physical/vm 基础规则集，以及 k8s-node 最小必需网络参数规则
 - 只支持本地执行和 SSH/跳板 SSH 执行
 - 不支持 Ansible 编排
 - 不支持 k8s 具体巡检逻辑

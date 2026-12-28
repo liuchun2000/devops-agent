@@ -5,8 +5,21 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.core.models import CommandResult, ExecutionContext, ExecutionMode, TargetConfig, TargetRole
-from src.detectors.system import SystemDetector, build_remote_collection_command, classify_environment
+from src.core.exceptions import ConfigurationError
+from src.core.models import (
+    CommandResult,
+    ExecutionContext,
+    ExecutionMode,
+    SystemInfo,
+    TargetConfig,
+    TargetRole,
+)
+from src.detectors.system import (
+    DEFAULT_COLLECTION_SCRIPT,
+    SystemDetector,
+    build_remote_collection_command,
+    classify_environment,
+)
 from src.executors.base import BaseExecutor
 
 
@@ -33,7 +46,7 @@ class SystemDetectorTestCase(unittest.TestCase):
             "os_version": "Ubuntu 22.04",
             "kernel_version": "5.15.0",
             "virtualization_type": "kvm",
-            "target_role": "host",
+            "target_role": "vm",
             "cpu_usage_percent": 10,
             "memory_usage_percent": 20,
             "disk_usage_percent": 30,
@@ -49,7 +62,7 @@ class SystemDetectorTestCase(unittest.TestCase):
             "collection_errors": {},
         }
         with tempfile.TemporaryDirectory() as temp_dir:
-            detector = SystemDetector(Path(temp_dir) / "collect.sh")
+            detector = SystemDetector(DEFAULT_COLLECTION_SCRIPT)
             context = ExecutionContext(
                 target=TargetConfig(mode=ExecutionMode.LOCAL), workspace=Path(temp_dir)
             )
@@ -72,7 +85,7 @@ class SystemDetectorTestCase(unittest.TestCase):
             "os_version": "Ubuntu 22.04",
             "kernel_version": "5.15.0",
             "virtualization_type": "physical",
-            "target_role": "host",
+            "target_role": "physical",
             "cpu_usage_percent": 10,
             "memory_usage_percent": 20,
             "disk_usage_percent": 30,
@@ -95,7 +108,7 @@ class SystemDetectorTestCase(unittest.TestCase):
             "Connection to host closed.\\n"
         )
         with tempfile.TemporaryDirectory() as temp_dir:
-            detector = SystemDetector(Path(temp_dir) / "collect.sh")
+            detector = SystemDetector(DEFAULT_COLLECTION_SCRIPT)
             context = ExecutionContext(
                 target=TargetConfig(mode=ExecutionMode.SSH), workspace=Path(temp_dir)
             )
@@ -105,6 +118,72 @@ class SystemDetectorTestCase(unittest.TestCase):
                 info.collection_errors["disk_usage_percent"], "df_or_awk_unavailable"
             )
             self.assertEqual(info.config_values["runtime.ulimit_nofile"], "65535")
+
+    def test_local_and_remote_share_collection_script(self) -> None:
+        detector = SystemDetector(DEFAULT_COLLECTION_SCRIPT)
+        for role in TargetRole:
+            context = ExecutionContext(
+                target=TargetConfig(mode=ExecutionMode.LOCAL, role=role),
+                workspace=Path("."),
+            )
+            command = detector._build_collection_command(context)
+            self.assertIn(f"DEVOPS_TARGET_ROLE={role.value}", command)
+            self.assertIn(str(DEFAULT_COLLECTION_SCRIPT), command)
+
+        remote = build_remote_collection_command(
+            TargetRole.K8S_NODE, DEFAULT_COLLECTION_SCRIPT
+        )
+        script_body = DEFAULT_COLLECTION_SCRIPT.read_text(encoding="utf-8").rstrip()
+        self.assertIn(script_body, remote)
+        self.assertIn('DEVOPS_TARGET_ROLE="k8s-node"', remote)
+
+    def test_build_remote_collection_command_missing_script(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaises(ConfigurationError):
+                build_remote_collection_command(
+                    TargetRole.PHYSICAL, Path(temp_dir) / "missing.sh"
+                )
+
+    def test_detect_records_collection_errors_for_missing_fields(self) -> None:
+        payload = {"os_type": "Linux", "cpu_usage_percent": "invalid", "sysctl": "invalid"}
+        detector = SystemDetector(DEFAULT_COLLECTION_SCRIPT)
+        context = ExecutionContext(
+            target=TargetConfig(mode=ExecutionMode.SSH, role=TargetRole.VM),
+            workspace=Path("."),
+        )
+        info = detector.detect(context, FakeExecutor(payload))
+        self.assertEqual(info.hostname, "unknown")
+        self.assertEqual(info.cpu_usage_percent, 0.0)
+        self.assertEqual(info.collection_errors["hostname"], "missing_field")
+        self.assertEqual(info.collection_errors["cpu_usage_percent"], "invalid_value")
+        self.assertEqual(info.collection_errors["sysctl"], "invalid_value")
+        self.assertEqual(info.target_role, "vm")
+
+    def test_classify_environment_supports_wide_virtualization_types(self) -> None:
+        for virt in ("kvm", "xen", "microsoft", "lxc", "proxmox", "parallels"):
+            info = _make_system_info(virtualization_type=virt)
+            self.assertEqual(classify_environment(info), "vm")
+        for virt in ("physical", "none", "unknown", ""):
+            info = _make_system_info(virtualization_type=virt)
+            self.assertEqual(classify_environment(info), "physical")
+
+
+def _make_system_info(virtualization_type: str) -> SystemInfo:
+    return SystemInfo(
+        hostname="node-1",
+        os_type="Linux",
+        os_version="Ubuntu 22.04",
+        kernel_version="5.15.0",
+        virtualization_type=virtualization_type,
+        target_role="physical",
+        cpu_usage_percent=10.0,
+        memory_usage_percent=20.0,
+        disk_usage_percent=30.0,
+        network_default_interface="eth0",
+        network_rx_bytes=1,
+        network_tx_bytes=2,
+        sysctl={},
+    )
 
 
 if __name__ == "__main__":

@@ -20,9 +20,10 @@
 
 | 指标 | 说明 | 版本要求 |
 | --- | --- | --- |
-| `config.sysctl_files` | `/etc/sysctl.conf` 与 `/etc/sysctl.d/*.conf` 中 K8s 相关配置项 | 无 |
+| `config_values.sysctl_files` | `/etc/sysctl.conf` 与 `/etc/sysctl.d/*.conf` 中 K8s 相关配置项 | 无 |
 
 ## 说明
 
 - 若目标不是显式指定的 `k8s-node`，则不采集本清单中的额外项。
+- `bridge-nf-call-iptables`、`bridge-nf-call-ip6tables`、`nf_conntrack_tcp_be_liberal` 期望值为 `1` 并参与规则判定；`nf_conntrack_max` 无固定期望值，仅作为事实采集项保留。
 - 该清单只覆盖当前确认的最小必需项，不额外扩展其它 Kubernetes 参数。

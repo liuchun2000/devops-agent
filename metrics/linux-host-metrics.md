@@ -11,7 +11,7 @@
 | `os_version` | 操作系统版本 | 无 |
 | `kernel_version` | 内核版本 | 无 |
 | `virtualization_type` | 虚拟化识别结果，供宿主机/VM 判断使用 | `systemd-detect-virt` 可用时优先 |
-| `environment_type` | 目标分类，仅区分 `physical` / `vm` | 无 |
+| `environment_type` | 系统探测得到的环境类型，仅区分 `physical` / `vm`，不替代 `target_role` | 无 |
 | `target_role` | 目标角色，支持 `physical` / `vm` / `k8s-node`，宿主机场景默认 `physical` | 无 |
 
 ## 资源指标
@@ -49,9 +49,9 @@
 
 | 指标 | 说明 | 版本要求 |
 | --- | --- | --- |
-| `config.sysctl_files` | `/etc/sysctl.conf` 与 `/etc/sysctl.d/*.conf` 中的相关配置项 | 无 |
-| `config.limits_files` | `/etc/security/limits.conf` 与 `/etc/security/limits.d/*.conf` 中的相关配置项 | PAM limits 可用 |
-| `config.systemd_default_limits` | `/etc/systemd/system.conf` 中 `DefaultLimitNOFILE`、`DefaultLimitNPROC` | systemd 主机 |
+| `config_values.sysctl_files` | `/etc/sysctl.conf` 与 `/etc/sysctl.d/*.conf` 中的相关配置项 | 无 |
+| `config_values.limits_nofile`、`config_values.limits_nproc` | `/etc/security/limits.conf` 与 `/etc/security/limits.d/*.conf` 中的相关配置项 | PAM limits 可用 |
+| `config_values.systemd_default_limit_nofile`、`config_values.systemd_default_limit_nproc` | `/etc/systemd/system.conf` 中 `DefaultLimitNOFILE`、`DefaultLimitNPROC` | systemd 主机 |
 
 ## 说明
 

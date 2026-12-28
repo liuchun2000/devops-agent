@@ -31,3 +31,11 @@ physical/vm 的系统采集与规则边界更容易定义，适合作为统一�
 ## metrics 清单作为后续扩展依据
 
 新增 `metrics/` 目录按宿主机、K8s Node、VM 附加项维护采集指标清单，后续采集逻辑和规则扩展直接以清单为准。
+
+## 采集逻辑单一来源
+
+`src/shell/collect_system_info.sh` 是 local 与 SSH 模式共用的采集脚本。SSH 模式将该脚本以内联 heredoc 方式送入远端执行，避免向远端写临时文件，同时保证两种执行模式采集项与容错行为一致。脚本以 `DEVOPS_TARGET_ROLE` 接收角色，按角色补充 VM 或 K8s Node 采集项，单项失败记入 `collection_errors` 而不中断。
+
+## 修复立即生效与持久化
+
+sysctl 类修复命令先执行 `sysctl -w` 立即生效，再清理 `/etc/sysctl.conf` 与 `/etc/sysctl.d/99-devops-agent.conf` 中的同名配置项并写入持久化文件，确保重启后仍保留且不被 `/etc/sysctl.conf` 覆盖。任一子步骤失败即整体失败并停止后续修复。

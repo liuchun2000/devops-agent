@@ -1,0 +1,4 @@
+# DevOps Agent V1 Python 依赖清单
+# 当前实现仅使用 Python 标准库，无第三方 Python 包依赖。
+# 运行环境要求：Python 3.11+（已验证 3.12.16）
+# 外部系统命令依赖（非 pip 包）：bash、expect、ssh、top、free、df、ip、sysctl

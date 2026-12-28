@@ -1,20 +1,43 @@
 from __future__ import annotations
 
+import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from argparse import Namespace
+from unittest.mock import patch
 
 from src.core.models import (
     CheckResult,
     CheckStatus,
+    CommandResult,
+    ExecutionContext,
+    ExecutionMode,
     Severity,
     SuggestedFix,
     SuggestedFixStatus,
+    TargetConfig,
     TargetRole,
 )
 from src.core.service import AgentService
+from src.detectors.system import DEFAULT_COLLECTION_SCRIPT
+from src.executors.base import BaseExecutor
 from src.main import build_target_config
+
+
+class FakeCheckExecutor(BaseExecutor):
+    def __init__(self, payload: dict) -> None:
+        self.payload = payload
+
+    def run(self, command: str, timeout: int = 30) -> CommandResult:
+        return CommandResult(
+            command=command,
+            return_code=0,
+            stdout=json.dumps(self.payload),
+            stderr="",
+            duration_ms=1,
+        )
 
 
 class MainFlowTestCase(unittest.TestCase):
@@ -65,8 +88,61 @@ class MainFlowTestCase(unittest.TestCase):
                 password="secret",
                 target_role="k8s-node",
             )
-            target = build_target_config(args, Path(temp_dir))
-            self.assertEqual(target.role, TargetRole.K8S_NODE)
+        target = build_target_config(args, Path(temp_dir))
+        self.assertEqual(target.role, TargetRole.K8S_NODE)
+
+    def test_check_applies_role_rules_and_consistent_environment_type(self) -> None:
+        collected = {
+            "hostname": "node-1",
+            "os_type": "Linux",
+            "os_version": "Ubuntu 22.04",
+            "kernel_version": "5.15.0",
+            "virtualization_type": "kvm",
+            "target_role": "k8s-node",
+            "cpu_usage_percent": 10,
+            "memory_usage_percent": 20,
+            "disk_usage_percent": 30,
+            "network_default_interface": "eth0",
+            "network_rx_bytes": 1,
+            "network_tx_bytes": 2,
+            "sysctl": {
+                "net.ipv4.tcp_syncookies": "1",
+                "net.ipv4.ip_forward": "0",
+                "net.bridge.bridge-nf-call-iptables": "1",
+                "net.bridge.bridge-nf-call-ip6tables": "1",
+                "net.netfilter.nf_conntrack_tcp_be_liberal": "1",
+            },
+            "config_values": {},
+            "vm_insights": {},
+            "collection_errors": {},
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workspace = Path(temp_dir)
+            (workspace / "src/shell").mkdir(parents=True)
+            shutil.copyfile(
+                DEFAULT_COLLECTION_SCRIPT,
+                workspace / "src/shell/collect_system_info.sh",
+            )
+            service = AgentService(workspace)
+            context = ExecutionContext(
+                target=TargetConfig(mode=ExecutionMode.SSH, role=TargetRole.K8S_NODE),
+                workspace=workspace,
+            )
+            with patch(
+                "src.core.service.build_executor",
+                return_value=FakeCheckExecutor(collected),
+            ):
+                payload = service.check(context)
+
+            self.assertEqual(payload["target_role"], "k8s-node")
+            self.assertEqual(payload["environment_type"], "vm")
+            self.assertEqual(len(payload["results"]), 9)
+            self.assertTrue(
+                all(item["environment_type"] == "vm" for item in payload["results"])
+            )
+            logs = list((workspace / "oplog").glob("modify-check-*.log"))
+            self.assertEqual(len(logs), 1)
+            self.assertEqual(json.loads(logs[0].read_text())["target_role"], "k8s-node")
 
 
 if __name__ == "__main__":

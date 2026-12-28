@@ -11,7 +11,7 @@ V1 采用统一执行框架，分为以下层次：
 - `src/checks/`：规则定义与规则执行
 - `src/remediations/`：修复动作定义
 - `src/storage/`：日志、经验、连接、模型配置读写
-- `src/shell/`：可复用 shell 采集脚本
+- `src/shell/`：可复用 shell 采集脚本，`collect_system_info.sh` 是 local 与 SSH 模式共用的唯一采集逻辑来源
 
 ## 主流程
 
@@ -31,4 +31,5 @@ V1 采用统一执行框架，分为以下层次：
 - 仅支持 Linux 主机，本地与 SSH 两种执行方式。
 - SSH 连接默认自动接受主机指纹提示，jumpserver 场景通过双段密码登录完成转发。
 - SSH 模式下的系统采集使用内联命令执行，避免向远端写入脚本文件。
-- SSH 模式下的系统采集使用内联命令执行，避免向远端写入脚本文件。
+- `target_role` 表示用户显式指定的目标角色，驱动规则集装配；`environment_type` 表示系统探测得到的环境类型，用于表达事实，不替代 `target_role`。
+- 采集单项失败记录在 `collection_errors`，规则层据此输出 `error` 状态与 `suggested_fix=unknown`，不将失败回落值当作正常值判定。
