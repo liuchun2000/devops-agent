@@ -51,6 +51,33 @@ class ExecutorTestCase(unittest.TestCase):
         self.assertEqual(result.return_code, 0)
         self.assertEqual(result.stdout, "ok")
 
+    @patch("src.executors.local.LocalExecutor.run")
+    def test_ssh_executor_run_masks_password_in_result(self, mock_run) -> None:
+        raw_command = (
+            "TARGET_PASSWORD='root pass' JUMP_PASSWORD=jumppass expect ssh_expect.exp"
+        )
+        mock_run.return_value = CommandResult(
+            command=raw_command,
+            return_code=0,
+            stdout="TARGET_PASSWORD=rootpass ok",
+            stderr="JUMP_PASSWORD=jumppass",
+            duration_ms=1,
+        )
+        target = TargetConfig(
+            mode=ExecutionMode.SSH,
+            host="10.0.0.2",
+            user="root",
+            password="root pass",
+            jump_host=SSHHopConfig(host="10.0.0.1", user="jump", password="jumppass"),
+        )
+        result = SSHExecutor(target).run("uname -a", timeout=5)
+        self.assertIn("TARGET_PASSWORD=***", result.command)
+        self.assertIn("JUMP_PASSWORD=***", result.command)
+        self.assertNotIn("root pass", result.command)
+        self.assertNotIn("jumppass", result.command)
+        self.assertNotIn("rootpass", result.stdout)
+        self.assertNotIn("jumppass", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

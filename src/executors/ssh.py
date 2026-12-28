@@ -7,6 +7,7 @@ from pathlib import Path
 
 from src.core.exceptions import ExecutionError
 from src.core.models import CommandResult, TargetConfig
+from src.core.utils import mask_sensitive_text
 from src.executors.base import BaseExecutor
 from src.executors.local import LocalExecutor
 
@@ -22,10 +23,10 @@ class SSHExecutor(BaseExecutor):
         result = self.local_executor.run(ssh_command, timeout=timeout)
         duration_ms = int((time.perf_counter() - started) * 1000)
         return CommandResult(
-            command=ssh_command,
+            command=mask_sensitive_text(ssh_command),
             return_code=result.return_code,
-            stdout=result.stdout,
-            stderr=result.stderr,
+            stdout=mask_sensitive_text(result.stdout),
+            stderr=mask_sensitive_text(result.stderr),
             duration_ms=duration_ms,
         )
 

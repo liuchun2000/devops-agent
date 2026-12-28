@@ -72,6 +72,27 @@ class CommandPolicyTestCase(unittest.TestCase):
         self.assertFalse(decision.allowed)
         self.assertEqual(decision.rule_id, "deny-recursive-remove")
 
+    def test_default_policy_enables_dual_control(self) -> None:
+        safe_command = REMEDIATIONS["net.ipv4.tcp_syncookies"].command
+        self.assertTrue(self.policy.check(safe_command).allowed)
+        self.assertEqual(
+            self.policy.check("sysctl -w net.ipv4.ip_forward=1").rule_id,
+            "allowlist-denied",
+        )
+        self.assertEqual(
+            self.policy.check(f"{safe_command} && echo done").rule_id,
+            "allowlist-denied",
+        )
+        denied = self.policy.check(
+            "sudo sh -c 'sysctl -w net.ipv4.tcp_syncookies=1 && rm -rf /'"
+        )
+        self.assertEqual(denied.rule_id, "deny-recursive-remove")
+
+    def test_allowlist_can_be_disabled_explicitly(self) -> None:
+        policy = CommandPolicy(allowlist=())
+        self.assertTrue(policy.check("sysctl -w net.ipv4.ip_forward=1").allowed)
+        self.assertEqual(policy.check("rm -rf /tmp/data").rule_id, "deny-recursive-remove")
+
     def test_allowlist_and_denylist_both_supported(self) -> None:
         safe_command = REMEDIATIONS["net.ipv4.tcp_syncookies"].command
         policy = CommandPolicy(allowlist=(re.escape(safe_command),))
@@ -94,6 +115,20 @@ class CommandPolicyTestCase(unittest.TestCase):
                         context, [_make_fix_item("rm -rf /tmp/data")], confirm=True
                     )
                 self.assertIn("deny-recursive-remove", str(caught.exception))
+                build_executor.assert_not_called()
+
+    def test_apply_fix_rejects_tampered_command_by_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            workspace = Path(temp_dir)
+            service = AgentService(workspace)
+            context = ExecutionContext(
+                target=TargetConfig(mode=ExecutionMode.LOCAL), workspace=workspace
+            )
+            tampered = "sysctl -w net.ipv4.ip_forward=1 && echo tampered"
+            with mock.patch("src.core.service.build_executor") as build_executor:
+                with self.assertRaises(FixPlanError) as caught:
+                    service.apply_fix(context, [_make_fix_item(tampered)], confirm=True)
+                self.assertIn("allowlist-denied", str(caught.exception))
                 build_executor.assert_not_called()
 
 

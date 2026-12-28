@@ -272,10 +272,10 @@ k8s 检查拆为两层：
 按“先禁止明确危险的操作，再收敛到只允许已定义动作”的顺序推进：
 
 1. **命令黑名单（初始版本，已落地）**：`src/remediations/command_policy.py` 定义 `CommandPolicy` 与 `DEFAULT_DENYLIST`，`apply-fix` 在 `--confirm` 校验后、执行前逐项校验；命中黑名单即抛 `FixPlanError` 并立即停止，不执行任何命令、不写 `oplog/`。校验前展开 `sh -c '...'` / `bash -c '...'` 内层命令，避免嵌套绕过。
-2. **命令白名单（第二阶段）**：`CommandPolicy(allowlist=...)` 已预留双控能力——`allowlist` 非空时，命令必须同时「不命中黑名单」且「命中白名单」。默认仅启用黑名单；启用白名单时以 `remediations/` 中已定义的修复命令为初始集合，阻止执行计划 JSON 中任意篡改的命令。
-3. **SSH 密码脱敏**：`CommandResult.command` 不得携带明文 `TARGET_PASSWORD` / `JUMP_PASSWORD`，`oplog/` 与修复结果 JSON 落盘前脱敏。
-4. **变更审计与回滚**：`remediations/` 中每个持久化动作提供备份与回滚说明；对 `/etc/sysctl.conf`、`/etc/sysctl.d/` 等修改前备份原文件。
-5. **风险分级**：每个 `RemediationDefinition` 增加 `risk_level`（`low` / `medium` / `high`）字段，无人值守仅允许 `low` 级白名单项。
+2. **命令白名单（已落地）**：`CommandPolicy` 默认启用双控——命令必须同时「不命中黑名单」且「与 `DEFAULT_ALLOWLIST` 中的完整修复命令完全一致」。白名单以 `remediations/` 中已定义的修复命令为集合，整条命令 `fullmatch` 校验，阻止执行计划 JSON 中任意篡改或拼接的命令；`allowlist=()` 可显式关闭白名单仅保留黑名单。
+3. **SSH 密码脱敏（已落地）**：`CommandResult.command` 不得携带明文 `TARGET_PASSWORD` / `JUMP_PASSWORD`，`oplog/`、经验记录与修复结果 JSON 落盘/输出前统一脱敏。
+4. **变更审计与回滚（已落地）**：sysctl 修复命令在修改前将 `/etc/sysctl.conf`、`/etc/sysctl.d/` 等现有文件备份为 `<原路径>.devops-agent.bak`；`FixPlanItem` 与 `oplog/` 记录 `backup_files` 与按实际值生成的 `rollback_command`。
+5. **风险分级（已落地）**：每个 `RemediationDefinition` 与 `FixPlanItem` 包含 `risk_level`（`low` / `medium` / `high`），无人值守仅允许 `low` 级白名单项（阶段 4 消费）。
 
 初始黑名单（`DEFAULT_DENYLIST`）覆盖范围：
 
@@ -317,7 +317,7 @@ k8s 检查拆为两层：
 | 模型 | `src/core/models.py` | 追加 `K8sClusterConfig`、`ClusterInfo`、`OsProfileInfo`、`risk_level` |
 | 采集 | `src/detectors/k8s_cluster.py`、`src/detectors/os_profile.py`、`src/shell/collect_system_info.sh` | 控制面 API、OS 归一化、分区/GPU/带宽/硬件采集 |
 | 规则 | `src/checks/k8s_cluster/cluster_checks.py`、`src/checks/k8s_node/`、`src/checks/physical/basic_checks.py`、`src/checks/runner.py` | 集群级、节点级与主机侧规则；`build_checks_for_role` 三态语义不变 |
-| 修复 | `src/remediations/fixes.py`、`src/remediations/command_policy.py` | 追加 `risk_level` 与备份说明；集群级无自动修复，节点级复用已有 5 条；命令策略先黑名单、后双控 |
+| 修复 | `src/remediations/fixes.py`、`src/remediations/command_policy.py` | 追加 `risk_level` 与备份回滚说明；集群级无自动修复，节点级复用已有 5 条；命令策略默认黑名单 + 白名单双控 |
 | 编排 | `src/orchestration/batch_runner.py`、可选 `src/executors/ansible.py` | 批量路由、灰度、失败即停；V3 可选 Ansible 后端 |
 | 服务 | `src/core/service.py` | 新增 `check_cluster()`、`build_cluster_fix_plan()`；`apply_fix()` 接入命令策略 |
 | 入口 | `src/main.py` | 新增 `check-k8s` 子命令、批量参数；`plan-fix` 识别 `scope` |
@@ -342,7 +342,7 @@ k8s 检查拆为两层：
 
 ## 10. 分阶段实施
 
-1. **阶段 0（安全性前置，先黑名单）**：`src/remediations/command_policy.py` 初始黑名单已落地并接入 `apply_fix()`；后续按依赖顺序补白名单、SSH 密码脱敏、备份回滚与风险分级。
+1. **阶段 0（安全性前置，已完成）**：`src/remediations/command_policy.py` 黑名单与白名单双控已接入 `apply_fix()`；SSH 密码脱敏、sysctl 配置备份回滚与 `risk_level` 分级均已落地。
 2. **阶段 1（V1.5，通道 A 只读）**：配置模型 + `ClusterDetector` + 集群级规则（含 apiserver/etcd 配置检查）+ `check-k8s` 输出。完成后只连一个 master 即可产出集群健康报告；默认 `node_scope=none`。
 3. **阶段 2（V1.5，通道 B 与主机增强）**：显式开启后的节点枚举、统一模板凭证 + 例外节点、逐节点复用 `check()`、不可达降级、聚合 `plan-fix`；同步完成多分区磁盘与 OS 版本差异适配。
 4. **阶段 3（V2，节点插件与主机扩展）**：CNI/CRI/kubelet 协同规则、GPU/带宽、硬件巡检；先补 `metrics/` 清单、工具白名单确认与可配置阈值。

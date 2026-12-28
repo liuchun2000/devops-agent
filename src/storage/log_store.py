@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from src.core.utils import ensure_parent
+from src.core.utils import ensure_parent, sanitize_payload
 
 
 class OperationLogStore:
@@ -17,5 +17,5 @@ class OperationLogStore:
         path = self.root / f"modify-{object_name}-{timestamp}.log"
         ensure_parent(path)
         with path.open("w", encoding="utf-8") as file:
-            json.dump(payload, file, ensure_ascii=False, indent=2)
+            json.dump(sanitize_payload(payload), file, ensure_ascii=False, indent=2)
         return path

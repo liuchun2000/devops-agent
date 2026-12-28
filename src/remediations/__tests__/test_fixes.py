@@ -5,13 +5,17 @@ import unittest
 from src.core.models import (
     CheckResult,
     CheckStatus,
+    RiskLevel,
     Severity,
     SuggestedFix,
     SuggestedFixStatus,
 )
 from src.remediations.fixes import (
-    SYSCTL_PERSIST_FILE,
     REMEDIATIONS,
+    SYSCTL_BACKUP_FILES,
+    SYSCTL_BACKUP_SUFFIX,
+    SYSCTL_PERSIST_FILE,
+    _build_sysctl_rollback_command,
     build_fix_plan_item,
 )
 
@@ -38,9 +42,20 @@ class FixesTestCase(unittest.TestCase):
                 self.assertIn("/etc/sysctl.conf", definition.command)
                 self.assertLess(
                     definition.command.index("sysctl -w"),
-                    definition.command.index(SYSCTL_PERSIST_FILE),
+                    definition.command.index('printf "'),
                 )
                 self.assertIn("重启后保留", definition.effect)
+                self.assertIn(SYSCTL_BACKUP_SUFFIX, definition.effect)
+                self.assertEqual(definition.backup_files, SYSCTL_BACKUP_FILES)
+                # 备份必须先于任何配置文件修改，避免部分成功时缺少回滚副本。
+                self.assertLess(
+                    definition.command.index("cp -a"),
+                    definition.command.index("sed -i"),
+                )
+                self.assertLess(
+                    definition.command.index("cp -a"),
+                    definition.command.index('printf "'),
+                )
 
     def test_build_fix_plan_item_uses_persistent_command(self) -> None:
         result = CheckResult(
@@ -70,6 +85,13 @@ class FixesTestCase(unittest.TestCase):
         assert plan_item is not None
         self.assertEqual(plan_item.command, REMEDIATIONS["net.ipv4.tcp_syncookies"].command)
         self.assertEqual(plan_item.target, "10.0.0.2")
+        self.assertEqual(plan_item.risk_level, RiskLevel.LOW)
+        self.assertEqual(plan_item.backup_files, list(SYSCTL_BACKUP_FILES))
+        self.assertIn("cp -a", plan_item.rollback_command)
+        self.assertIn("sysctl -w net.ipv4.tcp_syncookies=0", plan_item.rollback_command)
+        self.assertEqual(
+            plan_item.to_dict()["risk_level"], RiskLevel.LOW.value
+        )
 
     def test_build_fix_plan_item_skips_unknown_and_undefined(self) -> None:
         base = CheckResult(
@@ -130,6 +152,33 @@ class FixesTestCase(unittest.TestCase):
                 assert plan_item is not None
                 self.assertEqual(plan_item.fix_id, REMEDIATIONS[key].fix_id)
                 self.assertEqual(plan_item.command, REMEDIATIONS[key].command)
+
+    def test_risk_levels_assigned_by_impact(self) -> None:
+        self.assertEqual(
+            REMEDIATIONS["net.ipv4.tcp_syncookies"].risk_level, RiskLevel.LOW
+        )
+        self.assertEqual(
+            REMEDIATIONS["net.netfilter.nf_conntrack_tcp_be_liberal"].risk_level,
+            RiskLevel.LOW,
+        )
+        self.assertEqual(
+            REMEDIATIONS["net.ipv4.ip_forward"].risk_level, RiskLevel.HIGH
+        )
+        self.assertEqual(
+            REMEDIATIONS["net.bridge.bridge-nf-call-iptables"].risk_level,
+            RiskLevel.MEDIUM,
+        )
+        self.assertEqual(
+            REMEDIATIONS["net.bridge.bridge-nf-call-ip6tables"].risk_level,
+            RiskLevel.MEDIUM,
+        )
+
+    def test_rollback_command_skips_unsafe_actual_value(self) -> None:
+        command = _build_sysctl_rollback_command(
+            "net.ipv4.ip_forward", "0; rm -rf /"
+        )
+        self.assertIn("cp -a", command)
+        self.assertNotIn("sysctl -w", command)
 
 
 if __name__ == "__main__":

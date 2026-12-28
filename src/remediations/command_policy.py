@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Sequence
 
+from src.remediations.fixes import REMEDIATIONS
+
 
 @dataclass(frozen=True, slots=True)
 class CommandRule:
@@ -96,6 +98,11 @@ DEFAULT_DENYLIST: tuple[CommandRule, ...] = (
     CommandRule("deny-selinux-disable", r"\bsetenforce\s+0\b", "禁止关闭 SELinux 强制模式"),
 )
 
+# 白名单以 remediations/ 中已定义的完整修复命令为唯一集合，与黑名单共同构成双控。
+DEFAULT_ALLOWLIST: tuple[str, ...] = tuple(
+    re.escape(definition.command) for definition in REMEDIATIONS.values()
+)
+
 _SHELL_C_WRAPPER = re.compile(r"""\b(?:sh|bash)\s+-c\s+(['"])(.*?)\1""", re.DOTALL)
 
 
@@ -118,7 +125,7 @@ def _expand_shell_wrappers(command: str) -> list[str]:
 
 
 class CommandPolicy:
-    """修复命令执行前的策略校验：黑名单默认生效，白名单可按配置启用双控。"""
+    """修复命令执行前的策略校验：黑名单与白名单默认双控，allowlist=() 可仅启用黑名单。"""
 
     def __init__(
         self,
@@ -126,9 +133,10 @@ class CommandPolicy:
         allowlist: Sequence[str] | None = None,
     ) -> None:
         self._denylist = tuple(denylist) if denylist is not None else DEFAULT_DENYLIST
+        allowlist_patterns = DEFAULT_ALLOWLIST if allowlist is None else allowlist
         self._allowlist = (
-            tuple(re.compile(pattern, re.IGNORECASE) for pattern in allowlist)
-            if allowlist is not None
+            tuple(re.compile(pattern) for pattern in allowlist_patterns)
+            if allowlist_patterns
             else None
         )
 
@@ -139,8 +147,9 @@ class CommandPolicy:
             for rule in self._denylist:
                 if rule.regex.search(segment):
                     return PolicyDecision(False, rule.rule_id, rule.reason)
+        # 白名单要求整条命令与已定义修复动作完全一致，避免附加命令拼接绕过。
         if self._allowlist is not None and not any(
-            regex.search(command) for regex in self._allowlist
+            regex.fullmatch(command) for regex in self._allowlist
         ):
             return PolicyDecision(
                 False, "allowlist-denied", "命令不在允许执行的修复动作范围内"

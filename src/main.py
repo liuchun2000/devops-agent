@@ -6,7 +6,7 @@ from pathlib import Path
 
 from src.core.models import ExecutionContext, ExecutionMode, TargetConfig, TargetRole
 from src.core.service import AgentService, parse_check_results
-from src.core.utils import dump_json_file, load_json_file
+from src.core.utils import dump_json_file, load_json_file, sanitize_payload
 from src.storage.connection_store import ConnectionStore
 
 
@@ -70,7 +70,7 @@ def main() -> None:
         context = ExecutionContext(target=build_target_config(args, workspace), workspace=workspace)
         payload = service.check(context)
         dump_json_file(Path(args.output), payload)
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        print(json.dumps(sanitize_payload(payload), ensure_ascii=False, indent=2))
         return
 
     if args.command == "plan-fix":
@@ -78,7 +78,7 @@ def main() -> None:
         raw_results = parse_check_results(payload)
         plan = [item.to_dict() for item in service.build_fix_plan(raw_results)]
         dump_json_file(Path(args.output), {"fix_plan": plan})
-        print(json.dumps({"fix_plan": plan}, ensure_ascii=False, indent=2))
+        print(json.dumps(sanitize_payload({"fix_plan": plan}), ensure_ascii=False, indent=2))
         return
 
     if args.command == "apply-fix":
@@ -94,7 +94,7 @@ def main() -> None:
             for result in service.apply_fix(context, fix_items, confirm=args.confirm)
         ]
         dump_json_file(Path(args.output), {"results": results})
-        print(json.dumps({"results": results}, ensure_ascii=False, indent=2))
+        print(json.dumps(sanitize_payload({"results": results}), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

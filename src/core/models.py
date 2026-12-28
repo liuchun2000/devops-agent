@@ -37,6 +37,12 @@ class SuggestedFixStatus(str, Enum):
     UNKNOWN = "unknown"
 
 
+class RiskLevel(str, Enum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
 @dataclass(slots=True)
 class SSHHopConfig:
     host: str
@@ -144,9 +150,17 @@ class FixPlanItem:
     effect: str
     impact: str
     failure_handling: str
+    risk_level: RiskLevel = RiskLevel.MEDIUM
+    backup_files: list[str] = field(default_factory=list)
+    rollback_command: str = ""
+
+    def __post_init__(self) -> None:
+        self.risk_level = RiskLevel(self.risk_level)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        payload["risk_level"] = self.risk_level.value
+        return payload
 
 
 @dataclass(slots=True)

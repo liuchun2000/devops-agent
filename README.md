@@ -248,10 +248,12 @@ python3 -m src.main apply-fix \
 说明：
 
 - 未携带 `--confirm` 时，命令会拒绝执行
+- 执行前校验整份计划：黑名单与白名单双控，仅允许 `remediations/` 中已定义的完整修复命令
 - 当前自动修复覆盖 5 个 sysctl 项：`net.ipv4.tcp_syncookies`、`net.ipv4.ip_forward`，以及 `k8s-node` 场景下的 `net.bridge.bridge-nf-call-iptables`、`net.bridge.bridge-nf-call-ip6tables`、`net.netfilter.nf_conntrack_tcp_be_liberal`
-- 修复执行时同时完成立即生效与持久化（写入 `/etc/sysctl.d/99-devops-agent.conf`，并清理 `/etc/sysctl.conf` 中的同名配置项），保证重启后仍保留
+- 修复执行时先将 `/etc/sysctl.conf` 与 `/etc/sysctl.d/99-devops-agent.conf` 备份为 `<原路径>.devops-agent.bak`，再立即生效并持久化（写入 `/etc/sysctl.d/99-devops-agent.conf`，并清理 `/etc/sysctl.conf` 中的同名配置项），保证重启后仍保留
+- 修复计划与操作日志记录 `risk_level`（`low`/`medium`/`high`）、`backup_files` 和 `rollback_command`；需要回滚时按 `rollback_command` 恢复备份文件与 sysctl 生效值，执行前请人工确认
 - 修复失败时会立即停止
-- SSH 场景下，`sudo` 会通过密码自动提权
+- SSH 场景下，`sudo` 会通过密码自动提权；密码在 `CommandResult`、操作日志、经验记录和结果 JSON 中统一脱敏
 
 ## 输出与记录
 
